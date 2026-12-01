@@ -4,3 +4,6 @@ data
 .env
 *.log
 .DS_Store
+
+# Graphify code-graph cache (local tool output)
+graphify-out/
