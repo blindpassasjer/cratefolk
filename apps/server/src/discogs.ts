@@ -90,8 +90,25 @@ function noteFailure(url: URL | string, detail: string): void {
     .catch(() => {})
 }
 
+/**
+ * On a Worker every request paces itself, so many at once (a wishlist page refreshing prices, say) can run past Discogs' 60 a minute.
+ * Each refused request counts against the limit too, so after a 429 no request goes to Discogs until the cooldown has passed, and a
+ * 429 is not retried within the request. The cooldown lives in the database because requests run in separate isolates.
+ */
+const COOLDOWN_KEY = 'discogs_cooldown_until'
+async function coolingDown(): Promise<boolean> {
+  if (!runtime.worker) return false
+  const row = await db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', COOLDOWN_KEY).catch(() => undefined)
+  return !!row && Number(row.value) > Date.now()
+}
+async function coolDown(seconds: number): Promise<void> {
+  if (!runtime.worker) return
+  await db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', COOLDOWN_KEY, String(Date.now() + seconds * 1000)).catch(() => {})
+}
+
 /** A hung or unreachable Discogs must not block the queue, and surfaces as a 502 rather than a crash. */
 const fetchDiscogs = async (url: URL | string, token?: string | null, init: RequestInit = {}) => {
+  if (await coolingDown()) return new Response(null, { status: 429 })
   const res = await fetch(url, {
     ...init,
     headers: { ...headers(token), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
@@ -100,6 +117,7 @@ const fetchDiscogs = async (url: URL | string, token?: string | null, init: Requ
     noteFailure(url, `unreachable: ${e instanceof Error ? e.message : String(e)}`)
     throw new DiscogsError('Could not reach Discogs', 502)
   })
+  if (res.status === 429) await coolDown(Math.max(Number(res.headers.get('retry-after')) || 0, 60))
   if (!res.ok && res.status !== 404) {
     const h = (name: string) => res.headers.get(name) ?? '?'
     const limit = `limit ${h('x-discogs-ratelimit')}, used ${h('x-discogs-ratelimit-used')}, left ${h('x-discogs-ratelimit-remaining')}, retry-after ${h('retry-after')}`
@@ -107,6 +125,9 @@ const fetchDiscogs = async (url: URL | string, token?: string | null, init: Requ
   }
   return res
 }
+
+/** Node retries a 429 after a pause (its queue paces everything); a Worker waits for the cooldown instead. */
+const MAX_RETRIES = () => (runtime.worker ? 0 : 3)
 
 export interface RequestOptions {
   params?: Record<string, string>
@@ -125,7 +146,7 @@ export async function discogsRequest<T = unknown>(method: string, path: string, 
   for (let attempt = 0; ; attempt++) {
     spend()
     const res = await schedule(() => fetchDiscogs(url, opts.token, init), opts.priority ?? 1, gapFor(opts.token))
-    if (res.status === 429 && attempt < 3) {
+    if (res.status === 429 && attempt < MAX_RETRIES()) {
       const retryAfter = Number(res.headers.get('retry-after')) || 5
       await new Promise((r) => setTimeout(r, retryAfter * 1000))
       continue
@@ -147,7 +168,7 @@ const getJson = <T>(path: string, params: Record<string, string> = {}, priority 
 export async function verifyToken(token: string): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const res = await schedule(() => fetchDiscogs(`${BASE}/oauth/identity`, token), 1, gapFor(token))
-    if (res.status === 429 && attempt < 3) {
+    if (res.status === 429 && attempt < MAX_RETRIES()) {
       await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 5) * 1000))
       continue
     }
