@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w @cratefolk/server\" \"npm run dev -w @cratefolk/web\"",
@@ -21,7 +21,15 @@
     "cf:deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "concurrently": "^9.0.0",
+    "concurrently": "^9.2.5",
     "wrangler": "^4.50.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.1"
+    },
+    "exceljs": {
+      "uuid": "^11.1.1"
+    }
   }
 }
