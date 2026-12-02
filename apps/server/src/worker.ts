@@ -2,6 +2,7 @@
 // app is served by Workers static assets, so only /api/* reaches this code. Everything here stays within Cloudflare's free plan.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createApi } from './app.js'
+import { backfillCoverUrls } from './covers.js'
 import { ensureAdmin, purgeExpiredSessions } from './auth.js'
 import { setBackgroundKeeper } from './background.js'
 import { runtime } from './config.js'
@@ -61,8 +62,12 @@ export default {
   },
 
   // Cron trigger (wrangler.jsonc): clears expired sessions, reset links, login throttles and old activity.
-  async scheduled(_event: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
+  // Cron triggers (wrangler.jsonc). Every 6 hours: clear expired sessions, reset links, login throttles and old activity. Every minute:
+  // look up the Discogs cover links of imported releases that have none yet, 15 at a time (paced, so about 17 seconds a run).
+  async scheduled(event: { cron: string }, env: Env, ctx: ExecutionContext): Promise<void> {
     await setup(env)
-    await requestContext.run(ctx, () => Promise.all([purgeExpiredSessions(), purgeOldEvents()]))
+    await requestContext.run(ctx, () =>
+      event.cron === '* * * * *' ? backfillCoverUrls(15) : Promise.all([purgeExpiredSessions(), purgeOldEvents()]),
+    )
   },
 }

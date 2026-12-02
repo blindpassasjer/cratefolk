@@ -12,6 +12,7 @@ and the same API, and it fits in Cloudflare's **free plan**: no credit card, not
 | Photos of records added by hand | in the database | in the database |
 | Discogs sync | runs in the background | runs in steps while the Account page is open (see [Limits](#free-plan-limits)) |
 | Cleanup of old sessions | a timer | a cron trigger every 6 hours |
+| Discogs cover links of imported records | looked up in the background | a cron trigger every minute, 15 at a time, until all are found |
 | Key that encrypts users' Discogs tokens | `data/secret.key` | the `SECRET_KEY` secret, or a key the Worker makes and keeps in D1 |
 
 The Docker setup is unchanged and keeps working. Everything for Cloudflare is in [`wrangler.jsonc`](../wrangler.jsonc) at the
