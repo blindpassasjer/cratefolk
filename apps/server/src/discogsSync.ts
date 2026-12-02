@@ -334,8 +334,14 @@ async function readAll<T>(acct: Account, path: string, key: string, status: Sync
   return read.items as T[]
 }
 
+/** What the collection and wantlist pages say about each release; cover_image is a link to its cover on Discogs. */
+interface BasicInformation {
+  cover_image?: string
+}
+
 interface CollectionItem {
   id: number
+  basic_information?: BasicInformation
   instance_id: number
   folder_id: number
   date_added?: string
@@ -344,6 +350,7 @@ interface CollectionItem {
 
 interface WantItem {
   id: number
+  basic_information?: BasicInformation
   notes?: string
 }
 
@@ -411,6 +418,7 @@ async function runSync(userId: number, acct: Account, status: SyncStatus, cache:
   const items = await readAll<CollectionItem>(acct, `/users/${acct.username}/collection/folders/0/releases`, 'releases', status, cache, saveCache)
   status.phase = 'Reading your Discogs wantlist'
   const wants = await readAll<WantItem>(acct, `/users/${acct.username}/wants`, 'wants', status, cache, saveCache)
+  await saveCoverLinks([...items, ...wants])
   const remoteInstances = new Set(items.map((i) => i.instance_id))
   const wantIds = new Set(wants.map((w) => w.id))
 
@@ -628,4 +636,18 @@ async function send(status: SyncStatus, job: () => Promise<unknown>): Promise<vo
     status.skipped++
   }
   status.done++
+}
+
+/**
+ * The collection and wantlist pages already link each release's cover, so saving those links means covers never need a request per
+ * release. Only releases without a link yet are changed. Discogs answers a placeholder image for releases that have none, which is skipped.
+ */
+async function saveCoverLinks(items: Array<{ id: number; basic_information?: BasicInformation }>): Promise<void> {
+  const links = new Map<number, string>()
+  for (const it of items) {
+    const url = it.basic_information?.cover_image
+    if (url && /^https:\/\/i\.discogs\.com\//.test(url)) links.set(it.id, url)
+  }
+  const updates = [...links].map(([id, url]) => stmt('UPDATE releases SET cover_url = ?, has_cover = 1 WHERE id = ? AND cover_url IS NULL', url, id))
+  for (let i = 0; i < updates.length; i += 50) await db.batch(updates.slice(i, i + 50))
 }
