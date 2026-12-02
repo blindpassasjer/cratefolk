@@ -82,3 +82,17 @@ export async function backfillCoverUrls(limit: number): Promise<void> {
     }
   }
 }
+
+/** Covers the browser may report, found on the Cover Art Archive through MusicBrainz (see coverLookup.ts in the web app). */
+const FOUND_COVER = /^https:\/\/coverartarchive\.org\/(release|release-group)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/front-500$/
+
+/**
+ * Saves a cover the browser found elsewhere for a Discogs release that has no cover link. The lookup runs in the browser because
+ * MusicBrainz, like Discogs, limits requests per IP address, and a Worker shares its address with everyone else on Cloudflare.
+ * A link already saved is never replaced, so this can only fill a gap.
+ */
+export async function saveFoundCover(id: number, url: string): Promise<boolean> {
+  if (id <= 0 || !FOUND_COVER.test(url)) return false
+  const res = await db.run('UPDATE releases SET cover_url = ?, has_cover = 1 WHERE id = ? AND cover_url IS NULL', url, id)
+  return res.changes > 0
+}

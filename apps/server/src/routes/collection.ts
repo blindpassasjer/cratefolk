@@ -7,7 +7,7 @@ import { DiscogsError } from '../discogs.js'
 import { pushCopyEdit, pushNewCopy, pushUnwishlisted, copyRemovalStmt, rememberCopyRemoval, wishRemovalStmt } from '../discogsSync.js'
 import { eventStmt, logEvent } from '../events.js'
 import { triviaFor } from '../trivia.js'
-import { serveCover } from '../covers.js'
+import { saveFoundCover, serveCover } from '../covers.js'
 import { TRACKS_SQL, canAccessRelease, createManualRelease, deleteManualRelease, ensureRelease, isCreator, linkManualRelease, updateManualRelease } from '../releases.js'
 
 export const collectionRoutes = new Hono<AppEnv>()
@@ -245,6 +245,14 @@ releaseRoutes.get('/:id/cover', async (c) => {
   if (!Number.isInteger(id) || !(await canAccessRelease(id, c.get('user').id))) return c.json({ error: 'No cover' }, 404)
   // Discogs covers never change; a manual record's cover can be replaced when it is edited.
   return serveCover(c, id, id > 0 ? 'private, max-age=31536000, immutable' : 'private, no-cache')
+})
+
+// A cover the browser found on the Cover Art Archive for a release Discogs gave none for (see covers.ts).
+releaseRoutes.put('/:id/cover-url', async (c) => {
+  const id = Number(c.req.param('id'))
+  const body = z.object({ url: z.string().max(200) }).safeParse(await c.req.json().catch(() => null))
+  if (!Number.isInteger(id) || !body.success || !(await canAccessRelease(id, c.get('user').id))) return c.json({ error: 'Not saved' }, 400)
+  return c.json({ saved: await saveFoundCover(id, body.data.url) })
 })
 
 releaseRoutes.get('/:id/trivia', async (c) => {
