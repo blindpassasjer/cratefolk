@@ -30,6 +30,9 @@
 
   "observability": { "enabled": true },
 
+  // Keep variables added in the dashboard when deploying. Without this, every deploy from GitHub removes them; only secrets survive.
+  "keep_vars": true,
+
   "vars": {
     "COOKIE_SECURE": "true"
   }
