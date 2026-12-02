@@ -1,4 +1,5 @@
 import { mockApi } from './demo/mockApi'
+import { answerForServer, type RelayRequest } from './discogsRelay'
 
 export class ApiError extends Error {
   constructor(
@@ -9,20 +10,36 @@ export class ApiError extends Error {
   }
 }
 
+/** Rounds of "ask Discogs from the browser" one API call may take (a sync step can need dozens). */
+const MAX_RELAY_ROUNDS = 400
+
 async function realApi<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init ?? {}
-  const res = await fetch(`/api${path}`, {
-    ...rest,
-    headers: json === undefined ? rest.headers : { 'Content-Type': 'application/json', ...rest.headers },
-    body: json === undefined ? rest.body : JSON.stringify(json),
-  }).catch(() => {
-    throw new ApiError('Could not reach the server. Check your connection and try again.', 0)
-  })
-  const data = await res.json().catch(() => ({}))
-  // Session expired or account disabled mid-use: let the auth provider send the user back to the login page.
-  if (res.status === 401 && !path.startsWith('/auth/login')) window.dispatchEvent(new Event('cratefolk:unauthorized'))
-  if (!res.ok) throw new ApiError((data as { error?: string }).error ?? res.statusText, res.status)
-  return data as T
+  // One id per action, so the server matches the Discogs answers this browser fetches to this call (see discogsRelay.ts).
+  const op = crypto.randomUUID()
+  for (let round = 0; ; round++) {
+    const res = await fetch(`/api${path}`, {
+      ...rest,
+      headers: { ...(json === undefined ? {} : { 'Content-Type': 'application/json' }), ...rest.headers, 'X-Discogs-Op': op },
+      body: json === undefined ? rest.body : JSON.stringify(json),
+    }).catch(() => {
+      throw new ApiError('Could not reach the server. Check your connection and try again.', 0)
+    })
+    const data = await res.json().catch(() => ({}))
+    const relay = (data as { discogs?: RelayRequest }).discogs
+    if (res.status === 428 && relay && round < MAX_RELAY_ROUNDS) {
+      try {
+        await answerForServer(op, relay)
+      } catch (e) {
+        throw new ApiError((e as Error).message, 502)
+      }
+      continue
+    }
+    // Session expired or account disabled mid-use: let the auth provider send the user back to the login page.
+    if (res.status === 401 && !path.startsWith('/auth/login')) window.dispatchEvent(new Event('cratefolk:unauthorized'))
+    if (!res.ok) throw new ApiError((data as { error?: string }).error ?? res.statusText, res.status)
+    return data as T
+  }
 }
 
 /** True for the static GitHub Pages build, where the API is replaced by an in-browser mock. */

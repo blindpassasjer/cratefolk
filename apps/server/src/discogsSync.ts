@@ -2,6 +2,7 @@ import { background } from './background.js'
 import { db, stmt, type Stmt } from './db.js'
 import { runtime } from './config.js'
 import { DiscogsError, OutOfRequests, discogsRequest, requestBudget } from './discogs.js'
+import { relaying } from './discogsRelay.js'
 import { ensureRelease } from './releases.js'
 import { decrypt } from './secrets.js'
 
@@ -163,6 +164,8 @@ export const forgetLinksStmts = (userId: number): Stmt[] => [
 // ---- background pushes, called after a change has been saved locally ----
 
 async function inBackground(userId: number, what: string, job: (acct: Account) => Promise<unknown>): Promise<void> {
+  // On a Worker Discogs is reached through the browser, which has already had its answer by now; the next Sync sends the change.
+  if (relaying()) return
   const acct = await accountFor(userId)
   if (!acct?.push) return
   // A failed push never blocks or undoes the local change; a later Sync sends whatever is missing.

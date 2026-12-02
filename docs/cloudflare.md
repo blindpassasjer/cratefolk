@@ -10,6 +10,7 @@ and the same API, and it fits in Cloudflare's **free plan**: no credit card, not
 | Web app | served by the server | Workers static assets |
 | Discogs covers | linked from Discogs | linked from Discogs |
 | Photos of records added by hand | in the database | in the database |
+| Requests to Discogs | made by the server | made by your browser, from your own internet address (Discogs limits requests per address, and Cloudflare's are shared with many other sites). Changes you make are sent to Discogs at the next **Sync now** |
 | Discogs sync | runs in the background | runs in steps while the Account page is open (see [Limits](#free-plan-limits)) |
 | Cleanup of old sessions | a timer | a cron trigger every 6 hours |
 | Discogs cover links of imported records | looked up in the background | a cron trigger every minute, 15 at a time, until all are found |
