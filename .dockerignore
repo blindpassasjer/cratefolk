@@ -5,3 +5,5 @@ data
 .git
 .env
 docs
+.dev.vars*
+.wrangler

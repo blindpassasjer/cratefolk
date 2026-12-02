@@ -1,4 +1,5 @@
-import { config } from './config.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { config, runtime } from './config.js'
 
 const BASE = 'https://api.discogs.com'
 const USER_AGENT = 'Cratefolk/0.0.1 +https://github.com/blindpassasjer/cratefolk'
@@ -35,10 +36,20 @@ async function pump(): Promise<void> {
   pumping = false
 }
 
+// A Cloudflare Worker can't share one pacing queue between requests (a promise can't be settled from another request), so there each
+// call just waits for its own slot. A sync step runs in a single request, so its own requests are still spaced out.
+async function paced<T>(task: () => Promise<T>, gap: number): Promise<T> {
+  const wait = lastStart + gap - Date.now()
+  lastStart = Date.now() + Math.max(wait, 0)
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+  return task()
+}
+
 function schedule<T>(task: () => Promise<T>, priority: number, gap = gapFor(null)): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
+  if (runtime.worker) return paced(task, gap)
+  return new Promise<T>(async (resolve, reject) => {
     queue.push({ priority, gap, run: () => task().then(resolve, reject) })
-    void pump()
+    void await pump()
   })
 }
 
@@ -49,6 +60,23 @@ const headers = (token?: string | null): Record<string, string> => {
 }
 
 const TIMEOUT_MS = 20_000
+
+/**
+ * Cloudflare's free plan allows 50 outside requests per invocation. A Discogs sync on a Worker runs inside a budget (see discogsSync.ts):
+ * once it is used up, the next Discogs request throws OutOfRequests, and the sync carries on in the next request from the browser.
+ */
+export class OutOfRequests extends Error {
+  constructor() {
+    super('Out of requests for this step')
+  }
+}
+export const requestBudget = new AsyncLocalStorage<{ left: number }>()
+const spend = () => {
+  const budget = requestBudget.getStore()
+  if (!budget) return
+  if (budget.left <= 0) throw new OutOfRequests()
+  budget.left--
+}
 
 /** A hung or unreachable Discogs must not block the queue, and surfaces as a 502 rather than a crash. */
 const fetchDiscogs = (url: URL | string, token?: string | null, init: RequestInit = {}) =>
@@ -75,6 +103,7 @@ export async function discogsRequest<T = unknown>(method: string, path: string, 
   const init: RequestInit = { method, ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}) }
 
   for (let attempt = 0; ; attempt++) {
+    spend()
     const res = await schedule(() => fetchDiscogs(url, opts.token, init), opts.priority ?? 1, gapFor(opts.token))
     if (res.status === 429 && attempt < 3) {
       const retryAfter = Number(res.headers.get('retry-after')) || 5
@@ -271,23 +300,8 @@ function parseRelease(raw: RawRelease): ParsedRelease {
   }
 }
 
-export async function fetchRelease(id: number): Promise<ParsedRelease> {
-  return parseRelease(await getJson<RawRelease>(`/releases/${id}`))
-}
-
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024
-
-export async function downloadImage(url: string): Promise<Buffer | null> {
-  try {
-    const { hostname, protocol } = new URL(url)
-    if (protocol !== 'https:' || !hostname.endsWith('.discogs.com')) return null
-    const res = await fetch(url, { headers: headers(), signal: AbortSignal.timeout(TIMEOUT_MS) })
-    if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) return null
-    const buf = Buffer.from(await res.arrayBuffer())
-    return buf.length <= MAX_IMAGE_BYTES ? buf : null
-  } catch {
-    return null
-  }
+export async function fetchRelease(id: number, priority = 1): Promise<ParsedRelease> {
+  return parseRelease(await getJson<RawRelease>(`/releases/${id}`, {}, priority))
 }
 
 // Currencies Discogs accepts for marketplace prices.

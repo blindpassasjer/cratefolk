@@ -1,17 +1,25 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { FallbackDisc } from './Art'
 import { IS_DEMO } from './api'
 import { demoCover, realCover } from './demo/cover'
 import { manualCover } from './demo/mockApi'
 
-export default function Cover({ releaseId, hasCover, className = '', src, badge, full }: { releaseId: number; hasCover: boolean; className?: string; src?: string; badge?: ReactNode; full?: boolean }) {
+/**
+ * A record's cover. Covers of Discogs releases load straight from Discogs (coverUrl); photos of records added by hand, and releases
+ * saved before Cratefolk kept the link, come from the API (`src`, or the release's own cover endpoint). If the image can't be
+ * loaded, the generated disc is shown instead.
+ */
+export default function Cover({ releaseId, hasCover, coverUrl, className = '', src, badge }: { releaseId: number; hasCover: boolean; coverUrl?: string | null; className?: string; src?: string; badge?: ReactNode }) {
+  const url = IS_DEMO ? (manualCover(releaseId) ?? realCover(releaseId) ?? demoCover(releaseId)) : (coverUrl ?? src ?? `/api/releases/${releaseId}/cover`)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
   return (
     <div className={`relative aspect-square overflow-hidden bg-ink-800 ${className}`}>
-      {hasCover ? (
+      {hasCover && failedUrl !== url ? (
         <img
-          src={IS_DEMO ? (manualCover(releaseId) ?? realCover(releaseId) ?? demoCover(releaseId)) : `${src ?? `/api/releases/${releaseId}/cover`}${full ? '' : '?size=thumb'}`}
-          onError={IS_DEMO ? (e) => { e.currentTarget.onerror = null; e.currentTarget.src = demoCover(releaseId) } : undefined}
+          src={url}
+          onError={IS_DEMO ? (e) => { e.currentTarget.onerror = null; e.currentTarget.src = demoCover(releaseId) } : () => setFailedUrl(url)}
           alt=""
+          referrerPolicy="no-referrer"
           loading="lazy"
           decoding="async"
           className="size-full object-cover"

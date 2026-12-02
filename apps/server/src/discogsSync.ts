@@ -1,5 +1,7 @@
-import { db } from './db.js'
-import { DiscogsError, discogsRequest } from './discogs.js'
+import { background } from './background.js'
+import { db, stmt, type Stmt } from './db.js'
+import { runtime } from './config.js'
+import { DiscogsError, OutOfRequests, discogsRequest, requestBudget } from './discogs.js'
 import { ensureRelease } from './releases.js'
 import { decrypt } from './secrets.js'
 
@@ -16,15 +18,15 @@ interface Account {
   deletes: boolean
 }
 
-export function accountFor(userId: number): Account | null {
-  const row = db
-    .prepare('SELECT discogs_username AS username, discogs_token AS token, discogs_push AS push, discogs_sync_deletes AS deletes FROM users WHERE id = ?')
-    .get(userId) as { username: string | null; token: string | null; push: number; deletes: number } | undefined
+export async function accountFor(userId: number): Promise<Account | null> {
+  const row = await db.get('SELECT discogs_username AS username, discogs_token AS token, discogs_push AS push, discogs_sync_deletes AS deletes FROM users WHERE id = ?', userId) as { username: string | null; token: string | null; push: number; deletes: number } | undefined
   if (!row?.username || !row.token) return null
   try {
     return { username: row.username, token: decrypt(row.token), push: !!row.push, deletes: !!row.deletes }
-  } catch {
-    return null // key changed or data damaged: treat as not connected
+  } catch (e) {
+    // Key changed (for example SECRET_KEY changed) or data damaged: treat as not connected, but say so in the log.
+    console.warn(`Discogs: the stored token of user ${userId} can't be decrypted (${(e as Error).message}); check SECRET_KEY`)
+    return null
   }
 }
 
@@ -77,111 +79,127 @@ interface CopyValues {
 async function setFields(userId: number, acct: Account, at: { folderId: number; releaseId: number; instanceId: number }, v: CopyValues) {
   const ids = await fieldIds(userId, acct)
   const base = `/users/${acct.username}/collection/folders/${at.folderId}/releases/${at.releaseId}/instances/${at.instanceId}/fields`
-  const set = (field: number | undefined, value: string | null | undefined) =>
-    field && value !== undefined ? discogsRequest('POST', `${base}/${field}`, { token: acct.token, priority: 0, body: { value: value ?? '' } }) : null
+  const set = async (field: number | undefined, value: string | null | undefined) =>
+    field && value !== undefined ? await discogsRequest('POST', `${base}/${field}`, { token: acct.token, priority: 0, body: { value: value ?? '' } }) : null
   // Discogs has no "ungraded" value to send, so a cleared grade is left as it was.
   const grade = (g: string | null | undefined) => (g ? GRADE_NAMES[g] : undefined)
-  for (const job of [set(ids.media, grade(v.mediaCondition)), set(ids.sleeve, grade(v.sleeveCondition)), set(ids.notes, v.notes)]) await job
+  for (const job of [await set(ids.media, grade(v.mediaCondition)), await set(ids.sleeve, grade(v.sleeveCondition)), await set(ids.notes, v.notes)]) await job
 }
 
 /** Remembers what Discogs now holds for a copy's grades and notes, so the next sync can tell which side changed. */
-function saveSnapshot(copyId: number, v: { media?: string | null; sleeve?: string | null; notes?: string | null }): void {
+async function saveSnapshot(copyId: number, v: { media?: string | null; sleeve?: string | null; notes?: string | null }): Promise<void> {
   const sets = ['synced_at = @at']
   if (v.media !== undefined) sets.push('sync_media = @media')
   if (v.sleeve !== undefined) sets.push('sync_sleeve = @sleeve')
   if (v.notes !== undefined) sets.push('sync_notes = @notes')
-  db.prepare(`UPDATE copies SET ${sets.join(', ')} WHERE id = @id`).run({ id: copyId, at: Date.now(), media: v.media ?? null, sleeve: v.sleeve ?? null, notes: v.notes ?? null })
+  await db.run(`UPDATE copies SET ${sets.join(', ')} WHERE id = @id`, { id: copyId, at: Date.now(), media: v.media ?? null, sleeve: v.sleeve ?? null, notes: v.notes ?? null })
 }
 
 const norm = (v: string | null | undefined) => v?.trim() || null
 
 async function addToCollection(userId: number, acct: Account, copyId: number): Promise<void> {
-  const copy = db
-    .prepare('SELECT release_id AS releaseId, media_condition AS mediaCondition, sleeve_condition AS sleeveCondition, notes, discogs_instance_id AS instanceId FROM copies WHERE id = ?')
-    .get(copyId) as (CopyValues & { releaseId: number; instanceId: number | null }) | undefined
+  const copy = await db.get('SELECT release_id AS releaseId, media_condition AS mediaCondition, sleeve_condition AS sleeveCondition, notes, discogs_instance_id AS instanceId FROM copies WHERE id = ?', copyId) as (CopyValues & { releaseId: number; instanceId: number | null }) | undefined
   if (!copy || copy.instanceId || copy.releaseId <= 0) return
   const folderId = 1 // "Uncategorized", which every account has
   const res = await discogsRequest<{ instance_id: number }>('POST', `/users/${acct.username}/collection/folders/${folderId}/releases/${copy.releaseId}`, {
     token: acct.token,
     priority: 0,
   })
-  db.prepare('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ? WHERE id = ?').run(res.instance_id, folderId, copyId)
+  await db.run('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ? WHERE id = ?', res.instance_id, folderId, copyId)
   await setFields(userId, acct, { folderId, releaseId: copy.releaseId, instanceId: res.instance_id }, copy)
-  saveSnapshot(copyId, { media: copy.mediaCondition ?? null, sleeve: copy.sleeveCondition ?? null, notes: norm(copy.notes) })
+  await saveSnapshot(copyId, { media: copy.mediaCondition ?? null, sleeve: copy.sleeveCondition ?? null, notes: norm(copy.notes) })
 }
 
 const addWant = async (userId: number, acct: Account, releaseId: number, notes?: string | null) => {
   await discogsRequest('PUT', `/users/${acct.username}/wants/${releaseId}`, { token: acct.token, priority: 0, ...(notes ? { body: { notes } } : {}) })
-  db.prepare('UPDATE wishlist SET discogs_synced = 1 WHERE user_id = ? AND release_id = ?').run(userId, releaseId)
+  await db.run('UPDATE wishlist SET discogs_synced = 1 WHERE user_id = ? AND release_id = ?', userId, releaseId)
 }
 
 // ---- remembering removals made here ----
 // A record removed here would otherwise come straight back at the next sync, because it is still on Discogs.
 // The removal is remembered so the sync neither re-imports it nor leaves it behind (if deletions are on, it is removed there too).
 
-export function rememberCopyRemoval(copyId: number, userId: number): void {
-  const copy = db
-    .prepare('SELECT release_id AS releaseId, discogs_instance_id AS instanceId, discogs_folder_id AS folderId FROM copies WHERE id = ? AND user_id = ?')
-    .get(copyId, userId) as { releaseId: number; instanceId: number | null; folderId: number | null } | undefined
-  if (!copy?.instanceId) return
-  db.prepare("INSERT OR IGNORE INTO discogs_removals (user_id, kind, release_id, instance_id, folder_id) VALUES (?, 'copy', ?, ?, ?)").run(userId, copy.releaseId, copy.instanceId, copy.folderId)
-}
+export const copyRemovalStmt = (copyId: number, userId: number): Stmt =>
+  stmt(
+    `INSERT OR IGNORE INTO discogs_removals (user_id, kind, release_id, instance_id, folder_id)
+     SELECT user_id, 'copy', release_id, discogs_instance_id, discogs_folder_id FROM copies
+     WHERE id = ? AND user_id = ? AND discogs_instance_id IS NOT NULL AND discogs_instance_id != 0`,
+    copyId,
+    userId,
+  )
 
 /** Call before a wishlist item is deleted. */
-export function rememberWishRemoval(userId: number, releaseId: number): void {
-  if (!db.prepare('SELECT 1 FROM wishlist WHERE user_id = ? AND release_id = ? AND discogs_synced = 1').get(userId, releaseId)) return
-  db.prepare("INSERT OR IGNORE INTO discogs_removals (user_id, kind, release_id) VALUES (?, 'want', ?)").run(userId, releaseId)
+export const wishRemovalStmt = (userId: number, releaseId: number): Stmt =>
+  stmt(
+    `INSERT OR IGNORE INTO discogs_removals (user_id, kind, release_id)
+     SELECT ?, 'want', ? WHERE EXISTS (SELECT 1 FROM wishlist WHERE user_id = ? AND release_id = ? AND discogs_synced = 1)`,
+    userId,
+    releaseId,
+    userId,
+    releaseId,
+  )
+
+/** Call before a copy is deleted. */
+export const rememberCopyRemoval = async (copyId: number, userId: number): Promise<void> => {
+  const s = copyRemovalStmt(copyId, userId)
+  await db.run(s.sql, ...s.params)
+}
+export const rememberWishRemoval = async (userId: number, releaseId: number): Promise<void> => {
+  const s = wishRemovalStmt(userId, releaseId)
+  await db.run(s.sql, ...s.params)
 }
 
 /** Wishlisting a record again cancels an earlier remembered removal of it. */
-export const forgetWishRemoval = (userId: number, releaseId: number) =>
-  db.prepare("DELETE FROM discogs_removals WHERE user_id = ? AND kind = 'want' AND release_id = ?").run(userId, releaseId)
+export const forgetWishRemoval = async (userId: number, releaseId: number) =>
+  await db.run("DELETE FROM discogs_removals WHERE user_id = ? AND kind = 'want' AND release_id = ?", userId, releaseId)
 
 /** Disconnecting ends every link to that Discogs account. */
-export function forgetLinks(userId: number): void {
-  db.transaction(() => {
-    db.prepare('UPDATE copies SET discogs_instance_id = NULL, discogs_folder_id = NULL, sync_media = NULL, sync_sleeve = NULL, sync_notes = NULL, synced_at = NULL WHERE user_id = ?').run(userId)
-    db.prepare('UPDATE wishlist SET discogs_synced = 0 WHERE user_id = ?').run(userId)
-    db.prepare('DELETE FROM discogs_removals WHERE user_id = ?').run(userId)
-  })()
-}
+export const forgetLinksStmts = (userId: number): Stmt[] => [
+  stmt('UPDATE copies SET discogs_instance_id = NULL, discogs_folder_id = NULL, sync_media = NULL, sync_sleeve = NULL, sync_notes = NULL, synced_at = NULL WHERE user_id = ?', userId),
+  stmt('UPDATE wishlist SET discogs_synced = 0 WHERE user_id = ?', userId),
+  stmt('DELETE FROM discogs_removals WHERE user_id = ?', userId),
+]
 
 // ---- background pushes, called after a change has been saved locally ----
 
-function inBackground(userId: number, what: string, job: (acct: Account) => Promise<unknown>): void {
-  const acct = accountFor(userId)
+async function inBackground(userId: number, what: string, job: (acct: Account) => Promise<unknown>): Promise<void> {
+  const acct = await accountFor(userId)
   if (!acct?.push) return
   // A failed push never blocks or undoes the local change; a later Sync sends whatever is missing.
-  job(acct).catch((e: Error) => console.warn(`Discogs: could not ${what} for user ${userId}: ${e.message}`))
+  try {
+    await job(acct)
+  } catch (e) {
+    console.warn(`Discogs: could not ${what} for user ${userId}: ${(e as Error).message}`)
+  }
 }
 
 export const pushNewCopy = (userId: number, copyId: number) => inBackground(userId, 'add a copy', (acct) => addToCollection(userId, acct, copyId))
 
-export const pushWishlisted = (userId: number, releaseId: number, notes?: string | null) =>
-  releaseId > 0 && inBackground(userId, 'add to the wantlist', (acct) => addWant(userId, acct, releaseId, notes))
+export const pushWishlisted = async (userId: number, releaseId: number, notes?: string | null): Promise<void> => {
+  if (releaseId > 0) await inBackground(userId, 'add to the wantlist', (acct) => addWant(userId, acct, releaseId, notes))
+}
 
 /** Called when a wishlisted record is acquired: it leaves the wantlist on Discogs too. */
-export const pushUnwishlisted = (userId: number, releaseId: number) =>
-  releaseId > 0 &&
-  inBackground(userId, 'remove from the wantlist', async (acct) => {
+export const pushUnwishlisted = async (userId: number, releaseId: number): Promise<void> => {
+  if (releaseId <= 0) return
+  await inBackground(userId, 'remove from the wantlist', async (acct) => {
     try {
       await discogsRequest('DELETE', `/users/${acct.username}/wants/${releaseId}`, { token: acct.token, priority: 0 })
     } catch (e) {
       if ((e as DiscogsError).status !== 404) throw e // not on the wantlist there is fine
     }
-    db.prepare("DELETE FROM discogs_removals WHERE user_id = ? AND kind = 'want' AND release_id = ?").run(userId, releaseId)
+    await db.run("DELETE FROM discogs_removals WHERE user_id = ? AND kind = 'want' AND release_id = ?", userId, releaseId)
   })
+}
 
 /** Sends changed grades or notes of a copy that is linked to Discogs. Only the owner's account is touched. */
-export function pushCopyEdit(copyId: number, changed: CopyValues): void {
-  const copy = db
-    .prepare('SELECT user_id AS userId, release_id AS releaseId, discogs_instance_id AS instanceId, discogs_folder_id AS folderId FROM copies WHERE id = ?')
-    .get(copyId) as { userId: number; releaseId: number; instanceId: number | null; folderId: number | null } | undefined
+export async function pushCopyEdit(copyId: number, changed: CopyValues): Promise<void> {
+  const copy = await db.get('SELECT user_id AS userId, release_id AS releaseId, discogs_instance_id AS instanceId, discogs_folder_id AS folderId FROM copies WHERE id = ?', copyId) as { userId: number; releaseId: number; instanceId: number | null; folderId: number | null } | undefined
   if (!copy?.instanceId || !copy.folderId) return
-  inBackground(copy.userId, 'update a copy', async (acct) => {
+  await inBackground(copy.userId, 'update a copy', async (acct) => {
     await setFields(copy.userId, acct, { folderId: copy.folderId!, releaseId: copy.releaseId, instanceId: copy.instanceId! }, changed)
     // A cleared grade can't be cleared on Discogs, so its snapshot is left alone.
-    saveSnapshot(copyId, {
+    await saveSnapshot(copyId, {
       media: changed.mediaCondition ? changed.mediaCondition : undefined,
       sleeve: changed.sleeveCondition ? changed.sleeveCondition : undefined,
       notes: changed.notes !== undefined ? norm(changed.notes) : undefined,
@@ -207,38 +225,113 @@ export interface SyncStatus {
   skipped: number
   error?: string
   finishedAt?: number
+  /** Cloudflare Workers: the sync paused to stay within the request limits; the browser asks for the next step. */
+  more?: boolean
+  /** The phase reached, and the record within it, so a sync that runs in steps doesn't redo work. */
+  stage?: number
+  cursor?: number
 }
 
-const jobs = new Map<number, SyncStatus>()
-export const syncStatus = (userId: number): SyncStatus | null => jobs.get(userId) ?? null
+/** The Discogs collection and wantlist as read so far, kept between steps so each page is only fetched once. */
+interface ReadCache {
+  [path: string]: { items: unknown[]; nextPage: number; pages: number; total: number } | undefined
+}
 
-export function startSync(userId: number): boolean {
-  const acct = accountFor(userId)
-  if (!acct || jobs.get(userId)?.running) return false
-  const status: SyncStatus = { running: true, phase: 'Starting', done: 0, total: 0, imported: 0, linked: 0, pushed: 0, updated: 0, removed: 0, skipped: 0 }
-  jobs.set(userId, status)
-  runSync(userId, acct, status)
-    .catch((e: Error) => {
-      status.error = e.message || 'Sync failed'
-    })
-    .finally(() => {
+// Progress lives in the sync_jobs table rather than in memory, so any server instance (or Worker) can report it.
+// A job that stops reporting (the process died mid-sync) counts as finished after this long.
+const STALE_MS = 2 * 60_000
+
+export async function syncStatus(userId: number): Promise<SyncStatus | null> {
+  const row = await db.get<{ status: string; updatedAt: number }>('SELECT status, updated_at AS updatedAt FROM sync_jobs WHERE user_id = ?', userId)
+  if (!row) return null
+  const status = JSON.parse(row.status) as SyncStatus
+  if (status.running && Date.now() - row.updatedAt > STALE_MS) return { ...status, running: false, error: status.error ?? 'The sync was interrupted' }
+  return status
+}
+
+const saveStatus = (userId: number, status: SyncStatus) =>
+  db.run('INSERT OR REPLACE INTO sync_jobs (user_id, status, updated_at) VALUES (?, ?, ?)', userId, JSON.stringify(status), Date.now())
+
+/** How a started sync gets run: in the background (Node), or in steps the browser asks for (Cloudflare Workers, see syncStep). */
+type SyncDispatcher = (userId: number) => Promise<void>
+let dispatch: SyncDispatcher = async (userId) => {
+  background(runSyncJob(userId), 'Discogs sync')
+}
+export const setSyncDispatcher = (fn: SyncDispatcher) => {
+  dispatch = fn
+}
+
+const NEW_STATUS = (): SyncStatus => ({ running: true, phase: 'Starting', done: 0, total: 0, imported: 0, linked: 0, pushed: 0, updated: 0, removed: 0, skipped: 0 })
+
+export async function startSync(userId: number): Promise<boolean> {
+  const acct = await accountFor(userId)
+  if (!acct || (await syncStatus(userId))?.running) return false
+  await saveStatus(userId, { ...NEW_STATUS(), more: runtime.worker })
+  await db.run('UPDATE sync_jobs SET cache = NULL WHERE user_id = ?', userId)
+  await dispatch(userId)
+  return true
+}
+
+// Cloudflare's free plan allows 50 outside requests per invocation; a few are left for anything else the request does.
+const STEP_REQUESTS = 40
+
+/**
+ * Runs one step of a sync on a Cloudflare Worker: as much as fits in STEP_REQUESTS Discogs requests. The step saves where it got to and
+ * reports `more`, and the browser asks for the next step until the sync is done. If the page is closed, the sync is reported as
+ * interrupted after a couple of minutes and can simply be started again; everything done so far is kept.
+ */
+export async function syncStep(userId: number): Promise<SyncStatus | null> {
+  const status = await syncStatus(userId)
+  if (!runtime.worker || !status?.running || !status.more) return status
+  await requestBudget.run({ left: STEP_REQUESTS }, () => runSyncJob(userId))
+  return syncStatus(userId)
+}
+
+/** Does the sync itself and keeps its progress saved. Called by whatever `dispatch` hands the job to. */
+export async function runSyncJob(userId: number): Promise<void> {
+  const status = (await syncStatus(userId)) ?? NEW_STATUS()
+  status.more = false
+  const row = await db.get<{ cache: string | null }>('SELECT cache FROM sync_jobs WHERE user_id = ?', userId)
+  const cache = (row?.cache ? JSON.parse(row.cache) : {}) as ReadCache
+  const saveCache = () => db.run('UPDATE sync_jobs SET cache = ? WHERE user_id = ?', JSON.stringify(cache), userId)
+  const timer = setInterval(() => void saveStatus(userId, status).catch(() => {}), 1500)
+  let paused = false
+  try {
+    const acct = await accountFor(userId)
+    if (!acct) throw new Error('Connect your Discogs account first')
+    await runSync(userId, acct, status, cache, saveCache)
+  } catch (e) {
+    if (e instanceof OutOfRequests) paused = true
+    else status.error = (e as Error).message || 'Sync failed'
+  } finally {
+    clearInterval(timer)
+    if (paused) {
+      status.more = true
+      await saveStatus(userId, status)
+    } else {
       status.running = false
       status.finishedAt = Date.now()
-    })
-  return true
+      await saveStatus(userId, status)
+      await db.run('UPDATE sync_jobs SET cache = NULL WHERE user_id = ?', userId)
+    }
+  }
 }
 
 type Page = { pagination: { pages: number; items: number } } & Record<string, unknown>
 
-async function readAll<T>(acct: Account, path: string, key: string, status: SyncStatus): Promise<T[]> {
-  const out: T[] = []
-  for (let page = 1; ; page++) {
-    const res = await discogsRequest<Page>('GET', path, { token: acct.token, priority: 0, params: { page: String(page), per_page: '100' } })
-    out.push(...((res[key] as T[] | undefined) ?? []))
-    status.total = res.pagination.items
-    status.done = out.length
-    if (page >= res.pagination.pages) return out
+async function readAll<T>(acct: Account, path: string, key: string, status: SyncStatus, cache: ReadCache, saveCache: () => Promise<unknown>): Promise<T[]> {
+  const read = (cache[path] ??= { items: [], nextPage: 1, pages: 1, total: 0 })
+  while (read.nextPage <= read.pages) {
+    const res = await discogsRequest<Page>('GET', path, { token: acct.token, priority: 0, params: { page: String(read.nextPage), per_page: '100' } })
+    read.items.push(...((res[key] as unknown[] | undefined) ?? []))
+    read.pages = Math.max(1, res.pagination.pages)
+    read.total = res.pagination.items
+    read.nextPage++
+    status.total = read.total
+    status.done = read.items.length
+    await saveCache()
   }
+  return read.items as T[]
 }
 
 interface CollectionItem {
@@ -292,23 +385,42 @@ function decide(l: string | null, r: string | null, s: string | null | undefined
 const FIELDS = ['media', 'sleeve', 'notes'] as const
 type Field = (typeof FIELDS)[number]
 
-async function runSync(userId: number, acct: Account, status: SyncStatus): Promise<void> {
+// The phases after reading, in order. A sync that runs in steps skips the ones already done (status.stage).
+const REMOVALS = 0
+const COPIES = 1
+const WANTS = 2
+const PUSH = 3
+const PUSH_WANTS = 4
+
+/** Passes OutOfRequests on, so a paused step is never mistaken for a record that failed. */
+const rethrowPause = (e: unknown) => {
+  if (e instanceof OutOfRequests) throw e
+}
+
+const dropFirst = <T>(list: T[], match: (item: T) => boolean) => {
+  const i = list.findIndex(match)
+  if (i >= 0) list.splice(i, 1)
+}
+
+async function runSync(userId: number, acct: Account, status: SyncStatus, cache: ReadCache, saveCache: () => Promise<unknown>): Promise<void> {
+  const stage = status.stage ?? REMOVALS
   const ids = await fieldIds(userId, acct)
   const fieldId: Record<Field, number | undefined> = { media: ids.media, sleeve: ids.sleeve, notes: ids.notes }
 
   status.phase = 'Reading your Discogs collection'
-  const items = await readAll<CollectionItem>(acct, `/users/${acct.username}/collection/folders/0/releases`, 'releases', status)
+  const items = await readAll<CollectionItem>(acct, `/users/${acct.username}/collection/folders/0/releases`, 'releases', status, cache, saveCache)
   status.phase = 'Reading your Discogs wantlist'
-  const wants = await readAll<WantItem>(acct, `/users/${acct.username}/wants`, 'wants', status)
+  const wants = await readAll<WantItem>(acct, `/users/${acct.username}/wants`, 'wants', status, cache, saveCache)
   const remoteInstances = new Set(items.map((i) => i.instance_id))
   const wantIds = new Set(wants.map((w) => w.id))
 
   // What has been removed on Discogs since the last sync: linked records that are no longer there.
-  const linked = db.prepare(`SELECT ${COPY_COLUMNS} FROM copies WHERE user_id = ? AND discogs_instance_id IS NOT NULL`).all(userId) as LocalCopy[]
-  const goneCopies = linked.filter((c) => !remoteInstances.has(c.instanceId))
-  const syncedWishes = db.prepare('SELECT id, release_id AS releaseId FROM wishlist WHERE user_id = ? AND discogs_synced = 1').all(userId) as Array<{ id: number; releaseId: number }>
-  const goneWishes = syncedWishes.filter((w) => !wantIds.has(w.releaseId))
-  if (acct.deletes) {
+  const linked = await db.all(`SELECT ${COPY_COLUMNS} FROM copies WHERE user_id = ? AND discogs_instance_id IS NOT NULL`, userId) as LocalCopy[]
+  // Only worked out before those phases: later, copies sent to Discogs in this sync are missing from what was read at the start.
+  const goneCopies = stage <= COPIES ? linked.filter((c) => !remoteInstances.has(c.instanceId)) : []
+  const syncedWishes = await db.all('SELECT id, release_id AS releaseId FROM wishlist WHERE user_id = ? AND discogs_synced = 1', userId) as Array<{ id: number; releaseId: number }>
+  const goneWishes = stage <= WANTS ? syncedWishes.filter((w) => !wantIds.has(w.releaseId)) : []
+  if (acct.deletes && stage === REMOVALS) {
     // An empty or short answer from Discogs (an error, the wrong account) must never wipe local records.
     const tooMany = (gone: number, total: number) => gone > 5 && gone > total * 0.3
     if (tooMany(goneCopies.length, linked.length) || tooMany(goneWishes.length, syncedWishes.length)) {
@@ -319,7 +431,7 @@ async function runSync(userId: number, acct: Account, status: SyncStatus): Promi
   }
 
   // Removals made here. They are carried out on Discogs only with deletions on; either way the record is not re-imported.
-  const removals = db.prepare('SELECT id, kind, release_id AS releaseId, instance_id AS instanceId, folder_id AS folderId FROM discogs_removals WHERE user_id = ?').all(userId) as Array<{
+  const removals = await db.all('SELECT id, kind, release_id AS releaseId, instance_id AS instanceId, folder_id AS folderId FROM discogs_removals WHERE user_id = ?', userId) as Array<{
     id: number
     kind: 'copy' | 'want'
     releaseId: number
@@ -328,7 +440,7 @@ async function runSync(userId: number, acct: Account, status: SyncStatus): Promi
   }>
   const removedInstances = new Set(removals.filter((r) => r.kind === 'copy').map((r) => r.instanceId))
   const removedWants = new Set(removals.filter((r) => r.kind === 'want').map((r) => r.releaseId))
-  if (acct.deletes) {
+  if (acct.deletes && stage <= REMOVALS) {
     status.phase = 'Removing deleted records from Discogs'
     status.done = 0
     status.total = removals.length
@@ -337,143 +449,183 @@ async function runSync(userId: number, acct: Account, status: SyncStatus): Promi
       try {
         if (r.kind === 'copy' && remoteInstances.has(r.instanceId)) {
           await discogsRequest('DELETE', `/users/${acct.username}/collection/folders/${r.folderId ?? 1}/releases/${r.releaseId}/instances/${r.instanceId}`, { token: acct.token, priority: 0 })
+          // Gone from what was read too, so a later step doesn't take it for a record to import.
+          dropFirst(items, (i) => i.instance_id === r.instanceId)
           status.removed++
-        } else if (r.kind === 'want' && wantIds.has(r.releaseId) && !db.prepare('SELECT 1 FROM wishlist WHERE user_id = ? AND release_id = ?').get(userId, r.releaseId)) {
+        } else if (r.kind === 'want' && wantIds.has(r.releaseId) && !await db.get('SELECT 1 FROM wishlist WHERE user_id = ? AND release_id = ?', userId, r.releaseId)) {
           await discogsRequest('DELETE', `/users/${acct.username}/wants/${r.releaseId}`, { token: acct.token, priority: 0 })
+          dropFirst(wants, (w) => w.id === r.releaseId)
           status.removed++
         }
-        db.prepare('DELETE FROM discogs_removals WHERE id = ?').run(r.id)
-      } catch {
+        await saveCache()
+        await db.run('DELETE FROM discogs_removals WHERE id = ?', r.id)
+      } catch (e) {
+        rethrowPause(e)
         status.skipped++ // kept, and tried again next time
       }
     }
   }
 
-  status.phase = 'Comparing your collections'
-  status.done = 0
-  status.total = items.length
-  const localByInstance = new Map(linked.map((c) => [c.instanceId, c]))
-  for (const it of items) {
-    status.done++
-    if (removedInstances.has(it.instance_id)) continue
-    const value = (field: number | undefined) => it.notes?.find((n) => n.field_id === field)?.value
-    const remote: Record<Field, string | null> = {
-      media: gradeFromDiscogs(value(ids.media)),
-      sleeve: gradeFromDiscogs(value(ids.sleeve)),
-      notes: norm(value(ids.notes)),
+  if (stage < COPIES) {
+    status.stage = COPIES
+    status.cursor = 0
+  }
+
+  // In steps, each phase carries on from the record it had reached (status.cursor): what was read at the start no longer matches
+  // Discogs for records whose grades were sent there, so they must not be compared again.
+  if (stage <= COPIES) {
+    status.phase = 'Comparing your collections'
+    status.total = items.length
+    const localByInstance = new Map(linked.map((c) => [c.instanceId, c]))
+    for (let i = status.cursor ?? 0; i < items.length; i++) {
+      const it = items[i]!
+      status.cursor = i
+      status.done = i + 1
+      if (removedInstances.has(it.instance_id)) continue
+      const value = (field: number | undefined) => it.notes?.find((n) => n.field_id === field)?.value
+      const remote: Record<Field, string | null> = {
+        media: gradeFromDiscogs(value(ids.media)),
+        sleeve: gradeFromDiscogs(value(ids.sleeve)),
+        notes: norm(value(ids.notes)),
+      }
+
+      let local = localByInstance.get(it.instance_id)
+      if (!local) {
+        try {
+          await ensureRelease(it.id, userId, { skipTrivia: runtime.worker })
+        } catch (e) {
+          rethrowPause(e)
+          status.skipped++
+          continue
+        }
+        // A copy added here before connecting is matched to its Discogs instance instead of being duplicated.
+        const unlinked = await db.get('SELECT id FROM copies WHERE user_id = ? AND release_id = ? AND discogs_instance_id IS NULL ORDER BY id LIMIT 1', userId, it.id) as { id: number } | undefined
+        if (unlinked) {
+          await db.run('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ? WHERE id = ?', it.instance_id, it.folder_id, unlinked.id)
+          local = await db.get(`SELECT ${COPY_COLUMNS} FROM copies WHERE id = ?`, unlinked.id) as LocalCopy
+          status.linked++
+        } else {
+          await db.run(
+            `INSERT INTO copies (user_id, release_id, media_condition, sleeve_condition, notes, discogs_instance_id, discogs_folder_id, added_at,
+                                 sync_media, sync_sleeve, sync_notes, synced_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?, ?, ?, ?)`, userId, it.id, remote.media, remote.sleeve, remote.notes, it.instance_id, it.folder_id, sqliteTime(it.date_added), remote.media, remote.sleeve, remote.notes, Date.now())
+          status.imported++
+          continue
+        }
+      }
+
+      // Both sides have the copy: bring grades and notes in line.
+      const l: Record<Field, string | null> = { media: local.media, sleeve: local.sleeve, notes: norm(local.notes) }
+      const s: Record<Field, string | null | undefined> =
+        local.syncedAt === null ? { media: undefined, sleeve: undefined, notes: undefined } : { media: local.syncMedia, sleeve: local.syncSleeve, notes: local.syncNotes }
+      const pull: Partial<Record<Field, string | null>> = {}
+      const push: Partial<Record<Field, string | null>> = {}
+      const snap: Record<Field, string | null> = { media: remote.media, sleeve: remote.sleeve, notes: remote.notes }
+      for (const f of FIELDS) {
+        const action = decide(l[f], remote[f], s[f], f !== 'notes')
+        if (action === 'pull') {
+          pull[f] = remote[f]
+          snap[f] = remote[f]
+        } else if (action === 'push' && acct.push && fieldId[f]) {
+          push[f] = l[f]
+          snap[f] = l[f]
+        } else if (action === 'keep') snap[f] = l[f]
+      }
+      if (Object.keys(pull).length) {
+        const col = { media: 'media_condition', sleeve: 'sleeve_condition', notes: 'notes' } as const
+        for (const f of Object.keys(pull) as Field[]) await db.run(`UPDATE copies SET ${col[f]} = ? WHERE id = ?`, pull[f] ?? null, local.id)
+      }
+      if (Object.keys(push).length) {
+        try {
+          await setFields(userId, acct, { folderId: local.folderId, releaseId: local.releaseId, instanceId: local.instanceId }, {
+            mediaCondition: push.media,
+            sleeveCondition: push.sleeve,
+            notes: push.notes,
+          })
+        } catch (e) {
+          rethrowPause(e)
+          status.skipped++
+          continue // snapshot untouched, so the next sync tries again
+        }
+      }
+      if (Object.keys(pull).length || Object.keys(push).length) status.updated++
+      await saveSnapshot(local.id, snap)
     }
 
-    let local = localByInstance.get(it.instance_id)
-    if (!local) {
+    // Records that were on Discogs at the last sync and are gone now were removed there.
+    if (acct.deletes) {
+      for (const c of goneCopies) {
+        await db.run('DELETE FROM copies WHERE id = ? AND user_id = ?', c.id, userId)
+        status.removed++
+      }
+    }
+    status.stage = WANTS
+    status.cursor = 0
+  }
+
+  if (stage <= WANTS) {
+    status.phase = 'Comparing your wishlists'
+    status.total = wants.length
+    for (let i = status.cursor ?? 0; i < wants.length; i++) {
+      const w = wants[i]!
+      status.cursor = i
+      status.done = i + 1
+      if (removedWants.has(w.id)) continue
+      if ((await db.run('UPDATE wishlist SET discogs_synced = 1 WHERE user_id = ? AND release_id = ?', userId, w.id)).changes) continue
+      if (await db.get('SELECT 1 FROM copies WHERE user_id = ? AND release_id = ?', userId, w.id)) continue // already owned here
       try {
-        await ensureRelease(it.id, userId)
-      } catch {
+        await ensureRelease(w.id, userId, { skipTrivia: runtime.worker })
+      } catch (e) {
+        rethrowPause(e)
         status.skipped++
         continue
       }
-      // A copy added here before connecting is matched to its Discogs instance instead of being duplicated.
-      const unlinked = db.prepare('SELECT id FROM copies WHERE user_id = ? AND release_id = ? AND discogs_instance_id IS NULL ORDER BY id LIMIT 1').get(userId, it.id) as { id: number } | undefined
-      if (unlinked) {
-        db.prepare('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ? WHERE id = ?').run(it.instance_id, it.folder_id, unlinked.id)
-        local = db.prepare(`SELECT ${COPY_COLUMNS} FROM copies WHERE id = ?`).get(unlinked.id) as LocalCopy
-        status.linked++
-      } else {
-        db.prepare(
-          `INSERT INTO copies (user_id, release_id, media_condition, sleeve_condition, notes, discogs_instance_id, discogs_folder_id, added_at,
-                               sync_media, sync_sleeve, sync_notes, synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?, ?, ?, ?)`,
-        ).run(userId, it.id, remote.media, remote.sleeve, remote.notes, it.instance_id, it.folder_id, sqliteTime(it.date_added), remote.media, remote.sleeve, remote.notes, Date.now())
-        status.imported++
-        continue
+      const info = await db.run('INSERT OR IGNORE INTO wishlist (user_id, release_id, notes, discogs_synced) VALUES (?, ?, ?, 1)', userId, w.id, w.notes?.trim() || null)
+      status.imported += info.changes
+    }
+    if (acct.deletes) {
+      for (const w of goneWishes) {
+        await db.run('DELETE FROM wishlist WHERE id = ? AND user_id = ?', w.id, userId)
+        status.removed++
       }
     }
-
-    // Both sides have the copy: bring grades and notes in line.
-    const l: Record<Field, string | null> = { media: local.media, sleeve: local.sleeve, notes: norm(local.notes) }
-    const s: Record<Field, string | null | undefined> =
-      local.syncedAt === null ? { media: undefined, sleeve: undefined, notes: undefined } : { media: local.syncMedia, sleeve: local.syncSleeve, notes: local.syncNotes }
-    const pull: Partial<Record<Field, string | null>> = {}
-    const push: Partial<Record<Field, string | null>> = {}
-    const snap: Record<Field, string | null> = { media: remote.media, sleeve: remote.sleeve, notes: remote.notes }
-    for (const f of FIELDS) {
-      const action = decide(l[f], remote[f], s[f], f !== 'notes')
-      if (action === 'pull') {
-        pull[f] = remote[f]
-        snap[f] = remote[f]
-      } else if (action === 'push' && acct.push && fieldId[f]) {
-        push[f] = l[f]
-        snap[f] = l[f]
-      } else if (action === 'keep') snap[f] = l[f]
-    }
-    if (Object.keys(pull).length) {
-      const col = { media: 'media_condition', sleeve: 'sleeve_condition', notes: 'notes' } as const
-      for (const f of Object.keys(pull) as Field[]) db.prepare(`UPDATE copies SET ${col[f]} = ? WHERE id = ?`).run(pull[f] ?? null, local.id)
-    }
-    if (Object.keys(push).length) {
-      try {
-        await setFields(userId, acct, { folderId: local.folderId, releaseId: local.releaseId, instanceId: local.instanceId }, {
-          mediaCondition: push.media,
-          sleeveCondition: push.sleeve,
-          notes: push.notes,
-        })
-      } catch {
-        status.skipped++
-        continue // snapshot untouched, so the next sync tries again
-      }
-    }
-    if (Object.keys(pull).length || Object.keys(push).length) status.updated++
-    saveSnapshot(local.id, snap)
-  }
-
-  // Records that were on Discogs at the last sync and are gone now were removed there.
-  if (acct.deletes) {
-    for (const c of goneCopies) {
-      db.prepare('DELETE FROM copies WHERE id = ? AND user_id = ?').run(c.id, userId)
-      status.removed++
-    }
-  }
-
-  status.phase = 'Comparing your wishlists'
-  status.done = 0
-  status.total = wants.length
-  for (const w of wants) {
-    status.done++
-    if (removedWants.has(w.id)) continue
-    if (db.prepare('UPDATE wishlist SET discogs_synced = 1 WHERE user_id = ? AND release_id = ?').run(userId, w.id).changes) continue
-    if (db.prepare('SELECT 1 FROM copies WHERE user_id = ? AND release_id = ?').get(userId, w.id)) continue // already owned here
-    try {
-      await ensureRelease(w.id, userId)
-    } catch {
-      status.skipped++
-      continue
-    }
-    const info = db.prepare('INSERT OR IGNORE INTO wishlist (user_id, release_id, notes, discogs_synced) VALUES (?, ?, ?, 1)').run(userId, w.id, w.notes?.trim() || null)
-    status.imported += info.changes
-  }
-  if (acct.deletes) {
-    for (const w of goneWishes) {
-      db.prepare('DELETE FROM wishlist WHERE id = ? AND user_id = ?').run(w.id, userId)
-      status.removed++
-    }
+    status.stage = PUSH
+    status.cursor = 0
   }
 
   if (!acct.push) return
   status.phase = 'Sending records to Discogs'
-  const copies = db.prepare('SELECT id FROM copies WHERE user_id = ? AND discogs_instance_id IS NULL AND release_id > 0 ORDER BY id').all(userId) as Array<{ id: number }>
-  // Wishlist items that were never on Discogs (items removed there stay removed: they are marked as synced).
-  const wishes = db.prepare('SELECT release_id AS releaseId, notes FROM wishlist WHERE user_id = ? AND discogs_synced = 0 AND release_id > 0').all(userId) as Array<{ releaseId: number; notes: string | null }>
-  status.done = 0
-  status.total = copies.length + wishes.length
-  // One record Discogs refuses must not stop the rest; it is counted as skipped.
-  const send = async (job: () => Promise<unknown>) => {
-    try {
-      await job()
-      status.pushed++
-    } catch {
-      status.skipped++
+  // Copies first, then wishlist items, each in ID order; status.cursor is the last ID tried, so in steps a record Discogs refuses
+  // is not tried again in the same sync.
+  if (status.stage === PUSH) {
+    const copies = await db.all('SELECT id FROM copies WHERE user_id = ? AND discogs_instance_id IS NULL AND release_id > 0 AND id > ? ORDER BY id', userId, status.cursor ?? 0) as Array<{ id: number }>
+    status.done = 0
+    status.total = copies.length
+    for (const c of copies) {
+      await send(status, () => addToCollection(userId, acct, c.id))
+      status.cursor = c.id
     }
-    status.done++
+    status.stage = PUSH_WANTS
+    status.cursor = 0
   }
-  for (const c of copies) await send(() => addToCollection(userId, acct, c.id))
-  for (const w of wishes) await send(() => addWant(userId, acct, w.releaseId, w.notes))
+  // Wishlist items that were never on Discogs (items removed there stay removed: they are marked as synced).
+  const wishes = await db.all('SELECT release_id AS releaseId, notes FROM wishlist WHERE user_id = ? AND discogs_synced = 0 AND release_id > ? ORDER BY release_id', userId, status.cursor ?? 0) as Array<{ releaseId: number; notes: string | null }>
+  status.done = 0
+  status.total = wishes.length
+  for (const w of wishes) {
+    await send(status, () => addWant(userId, acct, w.releaseId, w.notes))
+    status.cursor = w.releaseId
+  }
+}
+
+/** Sends one record to Discogs. One record Discogs refuses must not stop the rest; it is counted as skipped. */
+async function send(status: SyncStatus, job: () => Promise<unknown>): Promise<void> {
+  try {
+    await job()
+    status.pushed++
+  } catch (e) {
+    rethrowPause(e)
+    status.skipped++
+  }
+  status.done++
 }

@@ -21,6 +21,7 @@ interface SharedItem {
   catno: string | null
   format: string
   hasCover: number
+  coverUrl?: string | null
   copies: number
   copyId?: number
   mediaCondition?: string | null
@@ -137,6 +138,7 @@ export default function Shared() {
                   <Cover
                     releaseId={i.releaseId}
                     hasCover={!!i.hasCover}
+                    coverUrl={i.coverUrl}
                     src={`/api/shared/${token}/cover/${i.releaseId}`}
                     className="rounded-md shadow-sm shadow-black/40 ring-1 ring-ink-800 transition group-hover:-translate-y-0.5 group-hover:ring-wax/60"
                   />

@@ -1,0 +1,39 @@
+// Cloudflare Workers deployment of Cratefolk (see docs/cloudflare.md). Everything here fits Cloudflare's free plan:
+// one Worker, one D1 database, static assets and one cron trigger. No R2, Queues or other paid-plan features.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cratefolk",
+  "main": "apps/server/src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Builds the web app before every deploy, so `npx wrangler deploy` and Cloudflare's Git builds need no extra build step.
+  "build": { "command": "npm run build -w @cratefolk/web" },
+
+  // The built web app. Only /api/* reaches the Worker; everything else is a static file, or index.html for the app's own routes.
+  // Requests for static files are free and don't count towards the daily request limit.
+  "assets": {
+    "directory": "apps/web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // No database_id on purpose: the first deploy creates the database and binds it. The Worker creates its own tables.
+  "d1_databases": [{ "binding": "DB", "database_name": "cratefolk" }],
+
+  // Clears expired sessions and old activity every 6 hours.
+  "triggers": { "crons": ["0 */6 * * *"] },
+
+  "observability": { "enabled": true },
+
+  "vars": {
+    "COOKIE_SECURE": "true"
+  }
+  // Secrets are never written in this file. Set them in the dashboard (Worker → Settings → Variables and Secrets) or with
+  // `npx wrangler secret put <NAME>`:
+  //   ADMIN_EMAIL      the admin's email
+  //   ADMIN_PASSWORD   the admin's password
+  //   DISCOGS_TOKEN    optional, a Discogs personal access token for searching
+  //   SECRET_KEY       optional, a passphrase that encrypts users' saved Discogs tokens
+  // For `npm run cf:dev`, put them in a .dev.vars file next to this one (it is git-ignored).
+}
