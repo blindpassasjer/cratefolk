@@ -11,6 +11,7 @@
 - **Excel files are made in your browser**, from data the server sends.
 - On Cloudflare, a Discogs sync runs in steps while the Account page is open.
 - The admin signs in with `ADMIN_PASSWORD` exactly as it is set, without it being stored again at every start.
+- Cratefolk now needs Node 24 (the Docker image and the Cloudflare build use it). Dependencies are updated so `npm audit` reports no known vulnerabilities: React Router 7, Zod 4, newer Hono, Vite and better-sqlite3.
 
 ### Upgrading
 A database migration runs on start. Photos of hand-added records move from `data/covers/` into the database, and the Discogs links of all other covers are looked up in the background (the log says when it's done). Until then the old files are served. Afterwards `data/covers/` is no longer used and can be deleted. Back up `data/` first: older versions can't read a migrated database.

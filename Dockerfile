@@ -1,5 +1,5 @@
 # The build output is plain JavaScript, so build once on the runner's own architecture instead of under QEMU.
-FROM --platform=$BUILDPLATFORM node:22-slim AS build
+FROM --platform=$BUILDPLATFORM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
@@ -8,7 +8,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-slim
+FROM node:24-slim
 LABEL org.opencontainers.image.source="https://github.com/blindpassasjer/cratefolk"
 WORKDIR /app
 ENV NODE_ENV=production DATA_DIR=/data WEB_DIR=/app/apps/web/dist PORT=6170

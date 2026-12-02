@@ -113,7 +113,7 @@ async function columnsOf(table: Table): Promise<Set<string>> {
 
 const rowsSchema = z.object({
   table: z.string(),
-  rows: z.array(z.record(z.union([z.string(), z.number(), z.null()]))).max(500),
+  rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).max(500),
 })
 
 /** Inserts one piece of a table. A file from an older version may lack newer columns; those get their defaults. */
