@@ -54,7 +54,9 @@ export default {
       await setup(env)
     } catch (e) {
       // Usually a missing secret (ADMIN_EMAIL, ADMIN_PASSWORD). Say so instead of Cloudflare's bare 500, so the sign-in page shows it.
-      const message = e instanceof Error ? e.message : String(e)
+      // Names only, never values: shows whether a secret reached the Worker at all (for example one added under Build by mistake).
+      const names = Object.keys(env).sort().join(', ')
+      const message = `${e instanceof Error ? e.message : String(e)}. Settings this Worker can see: ${names || 'none'}`
       console.error('Setup failed:', e)
       return Response.json({ error: `Cratefolk isn't set up: ${message}` }, { status: 500 })
     }
