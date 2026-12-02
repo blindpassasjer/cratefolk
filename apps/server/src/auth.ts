@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { promisify } from 'node:util'
 import type { Context, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
-import { config } from './config.js'
+import { config, runtime } from './config.js'
 import { db } from './db.js'
 
 const scrypt = promisify(crypto.scrypt) as (
@@ -109,7 +109,10 @@ export async function ensureAdmin(): Promise<void> {
   const email = config.adminEmail
   const existing = await db.get<{ id: number; role: string; disabled: number }>('SELECT id, role, disabled FROM users WHERE email = ?', email)
   if (!existing) {
-    await db.run("INSERT OR IGNORE INTO users (email, name, password_hash, role) VALUES (?, 'Admin', ?, 'admin')", email, await hashPassword(config.adminPassword))
+    // The admin signs in against ADMIN_PASSWORD, never this hash. On a Worker it is left unusable: hashing takes more CPU than the
+    // free plan allows a request.
+    const hash = runtime.worker ? '!' : await hashPassword(config.adminPassword)
+    await db.run("INSERT OR IGNORE INTO users (email, name, password_hash, role) VALUES (?, 'Admin', ?, 'admin')", email, hash)
   } else if (existing.role !== 'admin' || existing.disabled) {
     await db.run("UPDATE users SET role = 'admin', disabled = 0 WHERE id = ?", existing.id)
   }
