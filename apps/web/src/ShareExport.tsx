@@ -2,14 +2,16 @@ import { Check, Copy, FileSpreadsheet, Link2, Share2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, IS_DEMO } from './api'
 import { useDialog, useToast } from './notify'
+import { downloadSheet } from './xlsx'
 
 type Kind = 'all' | 'group' | 'wishlist' | 'forsale'
 
 /** Popover with Excel export and a public read-only share link for the current view. */
-export default function ShareExport({ kind, collectionId, exportHref }: { kind: Kind; collectionId?: number; exportHref: string }) {
+export default function ShareExport({ kind, collectionId, exportPath }: { kind: Kind; collectionId?: number; exportPath: string }) {
   const [open, setOpen] = useState(false)
   const [token, setToken] = useState<string | null | undefined>(undefined) // undefined = not loaded yet
   const [copied, setCopied] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const toast = useToast()
   const { confirm } = useDialog()
   const ref = useRef<HTMLDivElement>(null)
@@ -96,9 +98,23 @@ export default function ShareExport({ kind, collectionId, exportHref }: { kind: 
           {!IS_DEMO && (
             <section className="space-y-2">
               <h3 className="font-medium">Export</h3>
-              <a href={exportHref} download className="flex items-center gap-2 rounded-md border border-ink-700 px-3 py-2 hover:border-wax">
-                <FileSpreadsheet className="size-4 text-wax" /> Download as Excel (.xlsx)
-              </a>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true)
+                  try {
+                    await downloadSheet(exportPath)
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : 'Could not export')
+                  } finally {
+                    setExporting(false)
+                  }
+                }}
+                className="flex w-full items-center gap-2 rounded-md border border-ink-700 px-3 py-2 text-left hover:border-wax disabled:opacity-60"
+              >
+                <FileSpreadsheet className="size-4 text-wax" /> {exporting ? 'Preparing…' : 'Download as Excel (.xlsx)'}
+              </button>
             </section>
           )}
 

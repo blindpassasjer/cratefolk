@@ -7,3 +7,6 @@ data
 
 # Graphify code-graph cache (local tool output)
 graphify-out/
+.dev.vars
+.dev.vars.*
+.wrangler

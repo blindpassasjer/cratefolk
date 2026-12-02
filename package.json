@@ -16,9 +16,12 @@
     "build:demo": "VITE_DEMO=true npm run build -w @cratefolk/web",
     "dev:demo": "VITE_DEMO=true npm run dev -w @cratefolk/web",
     "start": "npm run start -w @cratefolk/server",
-    "typecheck": "npm run typecheck -w @cratefolk/server && npm run typecheck -w @cratefolk/web"
+    "typecheck": "npm run typecheck -w @cratefolk/server && npm run typecheck -w @cratefolk/web",
+    "cf:dev": "npm run build -w @cratefolk/web && wrangler dev",
+    "cf:deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "concurrently": "^9.0.0"
+    "concurrently": "^9.0.0",
+    "wrangler": "^4.50.0"
   }
 }

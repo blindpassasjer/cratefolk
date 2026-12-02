@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://blindpassasjer.github.io/cratefolk/"><strong>Live demo</strong></a> ·
   <a href="#quick-start-docker-compose">Quick start</a> ·
+  <a href="docs/cloudflare.md">Free on Cloudflare</a> ·
   <a href="#build-it-yourself">Build it yourself</a> ·
   <a href="#features">Features</a> ·
   <a href="#license">License</a>
@@ -81,6 +82,7 @@ without installing anything.
   sync if you turn on "Also sync deletions"; otherwise nothing is ever deleted on either side, and a
   record you delete here simply won't come back at the next sync
 - 📊 **Excel export** — download your collection, a crate, the for-sale list or the wishlist as `.xlsx`
+- 📦 **Export and import** — move a whole installation (accounts, records, crates, share links) to another one, for example from Docker to Cloudflare
 - 👥 **Multiple users** — the admin creates accounts (and can set a password or hand out a one-time
   reset link), or opens registration so people can sign up themselves; everyone gets their own
   private collection
@@ -156,9 +158,14 @@ volume, so you can browse, back up or move it like any other files:
 
 | What | Where |
 |---|---|
-| Users, records, copies, crates, wishlist, share links (SQLite) | `./data/cratefolk.db` |
-| Cover images fetched from Discogs | `./data/covers/` |
+| Users, records, copies, crates, wishlist, share links and photos of records added by hand (SQLite) | `./data/cratefolk.db` |
 | Key that encrypts users' Discogs tokens | `./data/secret.key` |
+
+Covers of Discogs releases are not copied: Cratefolk keeps the link to the image on Discogs and your
+browser loads it from there. Installations from before 0.8 have a `data/covers/` folder; on first start
+the photos of hand-added records move into the database and the Discogs links are looked up in the
+background (the log says "Finished looking up Discogs cover links" when done). After that the folder is
+no longer used and can be deleted.
 
 ### Backups
 
@@ -175,6 +182,9 @@ private. Without it the saved tokens can't be read and users would have to conne
 
 To restore, stop the container, put the backed-up folder back as `./data`, and start it again.
 Moving Cratefolk to a new machine is the same thing: copy `data/` over, along with your `.env`.
+
+The admin can also export everything as one file under **Account → Export and import**, and import it
+into an empty installation. That is how you move between Docker and Cloudflare.
 
 ### Behind a reverse proxy / HTTPS
 
@@ -195,8 +205,15 @@ HTTPS is also required for barcode scanning: browsers only allow camera access o
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `TRUST_PROXY` | `false` | Set to `true` only behind a reverse proxy that sets `X-Forwarded-For`; used for login rate limiting |
 | `PORT` | `6170` | Port the server listens on. Preset in the Docker image, only set it for local runs |
-| `DATA_DIR` | `./data` | Where the database and covers are stored. Preset to `/data` in the Docker image |
+| `DATA_DIR` | `./data` | Where the database is stored. Preset to `/data` in the Docker image |
 | `WEB_DIR` | `../web/dist` | Where the built web app is served from. Preset in the Docker image |
+
+## Run it for free on Cloudflare
+
+Cratefolk also runs on [Cloudflare Workers](https://workers.cloudflare.com/) within Cloudflare's free
+plan, with no server of your own and no credit card: the app as a Worker, the database in D1, and the web
+app as static files. See [docs/cloudflare.md](docs/cloudflare.md) for setup, moving an existing
+installation over, and the free plan's limits.
 
 ## Build it yourself
 
@@ -289,7 +306,7 @@ Tailwind). `npm run typecheck` checks both. Database migrations live in
 
 ## Tech stack
 
-React 18 · Vite · Tailwind CSS 4 · Hono · SQLite (better-sqlite3) · Zod · TypeScript. One small
+React 18 · Vite · Tailwind CSS 4 · Hono · SQLite (better-sqlite3, or Cloudflare D1) · Zod · TypeScript. One small
 codebase, one container, no external services beyond the Discogs API.
 
 ## Support

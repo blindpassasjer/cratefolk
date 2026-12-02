@@ -77,7 +77,7 @@ export default function Wishlist() {
               ))}
             </select>
           </label>
-          <ShareExport kind="wishlist" exportHref="/api/export/wishlist.xlsx" />
+          <ShareExport kind="wishlist" exportPath="/export/wishlist" />
           <button onClick={() => setAdding(true)} className="flex items-center gap-2 rounded-md bg-wax px-4 py-2 text-sm font-medium text-on-wax hover:bg-wax-hover">
             <Heart className="size-4" /> Find a record
           </button>
@@ -114,7 +114,7 @@ export default function Wishlist() {
         {visible?.map((w) => (
           <div key={w.wishId} className="group">
             <Link to={`/release/${w.releaseId}`} className="block">
-              <Cover releaseId={w.releaseId} hasCover={!!w.hasCover} badge={<FormatBadge format={w.format} />} className="rounded-md shadow-sm shadow-black/40 ring-1 ring-ink-800 transition group-hover:ring-wax/60" />
+              <Cover releaseId={w.releaseId} hasCover={!!w.hasCover} coverUrl={w.coverUrl} badge={<FormatBadge format={w.format} />} className="rounded-md shadow-sm shadow-black/40 ring-1 ring-ink-800 transition group-hover:ring-wax/60" />
               <div className="mt-2 truncate text-sm font-medium">{w.title}</div>
               <div className="truncate text-xs text-ink-500">{[w.artist, w.year].filter(Boolean).join(' · ')}</div>
               <div className="truncate text-xs text-ink-500">{[w.country, w.label, w.catno].filter(Boolean).join(' · ')}</div>

@@ -14,6 +14,7 @@ interface FeedEvent {
   title: string
   artist: string
   hasCover: number
+  coverUrl?: string | null
 }
 
 const VERBS: Record<FeedEvent['type'], string> = {
@@ -92,7 +93,7 @@ export default function Feed({ onNavigate }: { onNavigate: () => void }) {
           {events?.map((e) => (
             <li key={e.id}>
               <Link to={`/release/${e.releaseId}`} onClick={onNavigate} className="flex items-center gap-2.5 rounded-md px-3 py-1.5 hover:bg-ink-900">
-                <Cover releaseId={e.releaseId} hasCover={!!e.hasCover} className="size-9 shrink-0 rounded" />
+                <Cover releaseId={e.releaseId} hasCover={!!e.hasCover} coverUrl={e.coverUrl} className="size-9 shrink-0 rounded" />
                 <div className="min-w-0 flex-1 text-xs leading-snug">
                   <div className="text-ink-300">
                     <span className="font-medium text-ink-100">{e.userName}</span> {VERBS[e.type]}

@@ -2,50 +2,29 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { Hono } from 'hono'
-import { compress } from 'hono/compress'
-import { logger } from 'hono/logger'
+import { createApi } from './app.js'
 import { ensureAdmin, purgeExpiredSessions } from './auth.js'
-import { purgeOldEvents } from './events.js'
 import { config } from './config.js'
-import { migrate } from './db.js'
-import { adminRoutes } from './routes/admin.js'
-import { authRoutes } from './routes/auth.js'
-import { collectionRoutes, releaseRoutes } from './routes/collection.js'
-import { exportRoutes } from './routes/export.js'
-import { groupRoutes } from './routes/groups.js'
-import { statsRoutes } from './routes/stats.js'
-import { publicShareRoutes, shareRoutes } from './routes/share.js'
-import { discogsRoutes } from './routes/discogs.js'
-import { friendRoutes } from './routes/friends.js'
-import { marketRoutes, statusRoutes, wishlistRoutes } from './routes/wishlist.js'
+import { refreshCoverUrl, setLegacyCoverReader } from './covers.js'
+import { db, stmt } from './db.js'
+import { openNodeDatabase } from './db.node.js'
+import { purgeOldEvents } from './events.js'
 
-migrate()
+for (const name of ['ADMIN_EMAIL', 'ADMIN_PASSWORD']) {
+  if (!process.env[name]?.trim()) {
+    console.error(`Missing required environment variable ${name}`)
+    process.exit(1)
+  }
+}
+
+openNodeDatabase()
 await ensureAdmin()
-purgeExpiredSessions()
-setInterval(purgeExpiredSessions, 6 * 3_600_000).unref()
-purgeOldEvents()
-setInterval(purgeOldEvents, 24 * 3_600_000).unref()
+const purge = () => Promise.all([purgeExpiredSessions(), purgeOldEvents()]).catch((e: Error) => console.warn(`Cleanup failed: ${e.message}`))
+await purge()
+setInterval(purge, 6 * 3_600_000).unref()
+await adoptCoverFiles()
 
-const app = new Hono()
-app.use('/*', compress())
-app.use('/api/*', logger())
-app.get('/api/health', (c) => c.json({ ok: true }))
-app.route('/api/auth', authRoutes)
-app.route('/api/admin', adminRoutes)
-app.route('/api/discogs', discogsRoutes)
-app.route('/api/collection', collectionRoutes)
-app.route('/api/collections', groupRoutes)
-app.route('/api/export', exportRoutes)
-app.route('/api/shares', shareRoutes)
-app.route('/api/shared', publicShareRoutes)
-app.route('/api/releases', releaseRoutes)
-app.route('/api/wishlist', wishlistRoutes)
-app.route('/api/status', statusRoutes)
-app.route('/api/stats', statsRoutes)
-app.route('/api/market', marketRoutes)
-app.route('/api/friends', friendRoutes)
-app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404))
+const app = createApi()
 
 // In production the server also serves the built web app (SPA fallback to index.html).
 if (fs.existsSync(path.join(config.webDir, 'index.html'))) {
@@ -58,3 +37,32 @@ if (fs.existsSync(path.join(config.webDir, 'index.html'))) {
 serve({ fetch: app.fetch, port: config.port }, ({ port }) => {
   console.log(`Cratefolk listening on http://localhost:${port}`)
 })
+
+/**
+ * Up to 0.7, covers were files in data/covers. Photos of hand-added records move into the database, and Discogs releases get the
+ * link to their image on Discogs, looked up in the background at Discogs' own pace. Until a release has its link, its old file is
+ * served. The files are left where they are, so nothing is lost; once every release has a link, data/covers can be deleted.
+ */
+async function adoptCoverFiles(): Promise<void> {
+  const dir = path.join(config.dataDir, 'covers')
+  if (!fs.existsSync(dir)) return
+  const file = (id: number) => path.join(dir, `${id}.jpg`)
+  setLegacyCoverReader(async (id) => (fs.existsSync(file(id)) ? new Uint8Array(await fs.promises.readFile(file(id))) : null))
+
+  const manual = await db.all<{ id: number }>(
+    'SELECT id FROM releases WHERE id < 0 AND has_cover = 1 AND id NOT IN (SELECT release_id FROM release_covers)',
+  )
+  const moves = manual.filter((r) => fs.existsSync(file(r.id))).map((r) => stmt('INSERT INTO release_covers (release_id, image) VALUES (?, ?)', r.id, fs.readFileSync(file(r.id))))
+  if (moves.length) {
+    await db.batch(moves)
+    console.log(`Moved ${moves.length} cover photo(s) of hand-added records into the database`)
+  }
+
+  const missing = await db.all<{ id: number }>('SELECT id FROM releases WHERE id > 0 AND has_cover = 1 AND cover_url IS NULL ORDER BY id')
+  if (!missing.length) return
+  console.log(`Looking up Discogs cover links for ${missing.length} release(s) in the background`)
+  void (async () => {
+    for (const r of missing) await refreshCoverUrl(r.id)
+    console.log('Finished looking up Discogs cover links')
+  })()
+}

@@ -67,6 +67,8 @@ export interface Copy {
   /** Track titles joined into one string, for searching. */
   tracks: string | null
   hasCover: number
+  /** The cover image on Discogs; null for records added by hand, which are served by Cratefolk itself. */
+  coverUrl?: string | null
   mediaCondition: Grade | null
   sleeveCondition: Grade | null
   notes: string | null
@@ -118,6 +120,8 @@ export interface ReleaseDetail {
   tracklist: Array<{ position: string; title: string; duration: string }>
   notes: string | null
   hasCover: number
+  /** The cover image on Discogs; null for records added by hand, which are served by Cratefolk itself. */
+  coverUrl?: string | null
 }
 
 export interface Trivia {
@@ -168,7 +172,7 @@ export interface Stats {
   topArtists: Counted[]
   topLabels: Counted[]
   addedByMonth: Counted[]
-  recent: Array<{ releaseId: number; title: string; artist: string; hasCover: number }>
+  recent: Array<{ releaseId: number; title: string; artist: string; hasCover: number; coverUrl?: string | null }>
   value: { currency: string; estimated: number; pricedReleases: number; totalReleases: number }
   forSaleValue: Array<{ currency: string; total: number; count: number }>
 }

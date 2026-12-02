@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { api, CURRENCIES } from "../api";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { api, CURRENCIES, IS_DEMO } from "../api";
 import { useAuth } from "../auth";
 import { useDialog, useToast } from "../notify";
 import { SHOPS, parseShops } from "../Market";
 import AdminUsers from "./AdminUsers";
+import MoveData from "./MoveData";
 
 const input =
   "w-full rounded-md border border-ink-700 bg-ink-900 px-3 py-2 text-sm outline-none transition-colors focus:border-wax disabled:opacity-60";
@@ -42,6 +43,8 @@ interface SyncStatus {
   removed: number;
   skipped: number;
   error?: string;
+  /** On Cloudflare a sync runs in steps that this page asks for, one after another, while it is open. */
+  more?: boolean;
 }
 
 /** Shown once Discogs is connected: sync now, and whether changes made here are sent to Discogs. */
@@ -71,6 +74,27 @@ function DiscogsSync() {
     return () => clearInterval(t);
   }, [sync?.running, load]);
 
+  // On Cloudflare, ask for the next step of the sync until it is done (each step does a few dozen Discogs requests).
+  const stepping = useRef(false);
+  const stepsWanted = !!sync?.running && !!sync.more;
+  useEffect(() => {
+    if (!stepsWanted || stepping.current) return;
+    stepping.current = true;
+    void (async () => {
+      try {
+        for (;;) {
+          const { sync: next } = await api<{ sync: SyncStatus | null }>("/auth/discogs/sync/step", { method: "POST" });
+          setSync(next);
+          if (!next?.running || !next.more) break;
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "The sync stopped");
+      } finally {
+        stepping.current = false;
+      }
+    })();
+  }, [stepsWanted, toast]);
+
   async function start() {
     const ok = await confirm({
       title: "Sync with Discogs?",
@@ -81,13 +105,13 @@ function DiscogsSync() {
         (deletes
           ? "Deletions are on: records you removed on one side are removed on the other too. "
           : "Nothing is deleted on either side. ") +
-        "Large collections take a while; you can keep using Cratefolk.",
+        "Large collections take a while.",
       confirmLabel: "Start sync",
     });
     if (!ok) return;
     try {
-      await api("/auth/discogs/sync", { method: "POST" });
-      await load();
+      const r = await api<{ sync: SyncStatus | null }>("/auth/discogs/sync", { method: "POST" });
+      setSync(r.sync);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not start the sync");
     }
@@ -170,6 +194,7 @@ function DiscogsSync() {
           <p className="text-xs text-ink-300">
             {sync.phase}
             {sync.total > 0 && ` (${sync.done} of ${sync.total})`}
+            {sync.more && ". Keep this page open until the sync is done."}
           </p>
         )}
         {sync && !sync.running && (
@@ -588,6 +613,7 @@ export default function Account() {
           {isAdmin && (
             <AdminUsers />
           )}
+          {isAdmin && !IS_DEMO && <MoveData />}
         </div>
       </div>
     </div>

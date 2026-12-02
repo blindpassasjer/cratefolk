@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Run Cratefolk for free on Cloudflare.** Besides Docker, Cratefolk now runs as a Cloudflare Worker with a D1 database, within Cloudflare's free plan (no credit card). See [docs/cloudflare.md](docs/cloudflare.md).
+- **Export and import.** Account → Export and import (admin only) downloads everything as one file, and imports such a file into an empty installation: accounts and passwords, records, crates, wishlists, share links and photos of hand-added records. This is how you move from Docker to Cloudflare, and it doubles as a backup. Discogs connections are not carried over; people connect Discogs again.
+
+### Changed
+- **Covers load straight from Discogs.** Cratefolk keeps the link to a release's cover on Discogs instead of a copy of the image, and no longer makes smaller copies. Photos of records you add by hand are kept in the database. A cover that can't be loaded shows the generated artwork.
+- **Excel files are made in your browser**, from data the server sends.
+- On Cloudflare, a Discogs sync runs in steps while the Account page is open.
+- The admin signs in with `ADMIN_PASSWORD` exactly as it is set, without it being stored again at every start.
+
+### Upgrading
+A database migration runs on start. Photos of hand-added records move from `data/covers/` into the database, and the Discogs links of all other covers are looked up in the background (the log says when it's done). Until then the old files are served. Afterwards `data/covers/` is no longer used and can be deleted. Back up `data/` first: older versions can't read a migrated database.
+
 ## 0.7.0 (2026-10-04)
 
 ### Changed
