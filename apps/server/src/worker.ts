@@ -48,7 +48,14 @@ const api = createApi({ compress: false }) // Cloudflare compresses responses at
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    await setup(env)
+    try {
+      await setup(env)
+    } catch (e) {
+      // Usually a missing secret (ADMIN_EMAIL, ADMIN_PASSWORD). Say so instead of Cloudflare's bare 500, so the sign-in page shows it.
+      const message = e instanceof Error ? e.message : String(e)
+      console.error('Setup failed:', e)
+      return Response.json({ error: `Cratefolk isn't set up: ${message}` }, { status: 500 })
+    }
     return requestContext.run(ctx, () => api.fetch(request, env, ctx as never))
   },
 
