@@ -26,22 +26,23 @@ setBackgroundKeeper((promise) => requestContext.getStore()?.waitUntil(promise))
 // A sync runs in steps that the browser asks for (see syncStep), never in the background.
 setSyncDispatcher(async () => {})
 
-let ready: Promise<void> | null = null
+let ready = false
 
-/** Wires the server code to this isolate's bindings, once per isolate: migrations, the admin account and the encryption key. */
-function setup(env: Env): Promise<void> {
+/**
+ * Wires the server code to this isolate's bindings: migrations, the admin account and the encryption key. Every step is safe to
+ * repeat, so a request that finds the isolate not yet ready runs them itself. A pending promise is never shared between requests:
+ * Workers can't settle a promise in a request other than the one that created it, so if the first request were cut short, every
+ * later one would wait on its promise forever.
+ */
+async function setup(env: Env): Promise<void> {
   // Plain variables and secrets are read through process.env by the shared code.
   for (const [name, value] of Object.entries(env)) if (typeof value === 'string') process.env[name] = value
   useD1(env.DB)
-  ready ??= (async () => {
-    await migrateD1()
-    await ensureAdmin()
-    await prepareKey()
-  })().catch((e) => {
-    ready = null
-    throw e
-  })
-  return ready
+  if (ready) return
+  await migrateD1()
+  await ensureAdmin()
+  await prepareKey()
+  ready = true
 }
 
 const api = createApi({ compress: false }) // Cloudflare compresses responses at its edge
