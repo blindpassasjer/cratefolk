@@ -24,8 +24,9 @@
   // Served at this address. Cloudflare creates the DNS record and certificate on deploy; manriquez.no must be a zone in this account.
   "routes": [{ "pattern": "vinyl.manriquez.no", "custom_domain": true }],
 
-  // Clears expired sessions and old activity every 6 hours.
-  "triggers": { "crons": ["0 */6 * * *"] },
+  // Every 6 hours: clears expired sessions and old activity. Every minute: looks up missing Discogs cover links (a quick no-op once
+  // every release has one).
+  "triggers": { "crons": ["0 */6 * * *", "* * * * *"] },
 
   "observability": { "enabled": true },
 

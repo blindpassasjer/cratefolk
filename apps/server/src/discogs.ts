@@ -113,6 +113,7 @@ export async function discogsRequest<T = unknown>(method: string, path: string, 
     if (res.status === 400) throw new DiscogsError('Discogs rejected the request', 400)
     if (res.status === 404) throw new DiscogsError('Not found on Discogs', 404)
     if (res.status === 401) throw new DiscogsError('Discogs rejected the token', 502)
+    if (res.status === 429) throw new DiscogsError('Discogs is busy right now. Try again in a minute.', 503)
     if (!res.ok) throw new DiscogsError(`Discogs returned ${res.status}`, 502)
     const text = await res.text()
     return (text ? JSON.parse(text) : undefined) as T
@@ -124,20 +125,17 @@ const getJson = <T>(path: string, params: Record<string, string> = {}, priority 
 
 /** Checks a user's personal access token and returns the Discogs username it belongs to. */
 export async function verifyToken(token: string): Promise<string> {
-  const res = await schedule(
-    () =>
-      fetch(`${BASE}/oauth/identity`, {
-        headers: { 'User-Agent': USER_AGENT, Authorization: `Discogs token=${token}` },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      }).catch(() => {
-        throw new DiscogsError('Could not reach Discogs', 502)
-      }),
-    1,
-    gapFor(token),
-  )
-  if (res.status === 401) throw new DiscogsError('Discogs rejected the token', 401)
-  if (!res.ok) throw new DiscogsError(`Discogs returned ${res.status}`, 502)
-  return ((await res.json()) as { username: string }).username
+  for (let attempt = 0; ; attempt++) {
+    const res = await schedule(() => fetchDiscogs(`${BASE}/oauth/identity`, token), 1, gapFor(token))
+    if (res.status === 429 && attempt < 3) {
+      await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 5) * 1000))
+      continue
+    }
+    if (res.status === 429) throw new DiscogsError('Discogs is busy right now. Try again in a minute.', 503)
+    if (res.status === 401) throw new DiscogsError('Discogs rejected the token', 401)
+    if (!res.ok) throw new DiscogsError(`Discogs returned ${res.status}`, 502)
+    return ((await res.json()) as { username: string }).username
+  }
 }
 
 /** Discogs disambiguates duplicate names with a numeric suffix, e.g. "Nirvana (2)". */

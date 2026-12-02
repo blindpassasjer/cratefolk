@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import { db, stmt, type Stmt } from './db.js'
+import { runtime } from './config.js'
 import { fetchRelease } from './discogs.js'
 
 // Covers are not stored as files. A Discogs release links to its image on Discogs (releases.cover_url), and the browser loads it from
@@ -58,6 +59,26 @@ export async function serveCover(c: Context, id: number, cacheControl: string): 
     void refreshCoverUrl(id) // so the next request goes straight to Discogs
     return c.body(legacy as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'image/jpeg', 'Cache-Control': cacheControl })
   }
+  // On a Worker, links are looked up by the cron trigger (backfillCoverUrls), a few a minute: a page of covers looking them up all at
+  // once would exceed Discogs' rate limit, and requests on a Worker can't share one pacing queue.
+  if (runtime.worker) return none()
   const url = await refreshCoverUrl(id)
   return url ? c.redirect(url, 302) : none()
+}
+
+/**
+ * Looks up the Discogs links of releases that have none yet (imported from an older installation), a few at a time and paced like
+ * every Discogs request. A release Discogs has no image for is marked as having no cover, so it isn't looked up again.
+ */
+export async function backfillCoverUrls(limit: number): Promise<void> {
+  const missing = await db.all<{ id: number }>('SELECT id FROM releases WHERE id > 0 AND has_cover = 1 AND cover_url IS NULL ORDER BY id LIMIT ?', limit)
+  for (const { id } of missing) {
+    try {
+      const { coverUrl } = await fetchRelease(id, 0)
+      if (coverUrl) await db.run('UPDATE releases SET cover_url = ? WHERE id = ?', coverUrl, id)
+      else await db.run('UPDATE releases SET has_cover = 0 WHERE id = ?', id)
+    } catch {
+      return // Discogs is busy or unreachable: try again on the next run
+    }
+  }
 }
