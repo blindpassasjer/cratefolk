@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { config, runtime } from './config.js'
+import { db } from './db.js'
 
 const BASE = 'https://api.discogs.com'
 const USER_AGENT = 'Cratefolk/0.0.1 +https://github.com/blindpassasjer/cratefolk'
@@ -78,15 +79,30 @@ const spend = () => {
   budget.left--
 }
 
+/**
+ * Keeps the last failed Discogs response (status, path and the start of its body) in settings, so a problem on a Worker, whose logs
+ * are only in the Cloudflare dashboard, can be looked up in the database. Never includes the token.
+ */
+function noteFailure(url: URL | string, detail: string): void {
+  const path = new URL(url).pathname
+  void db
+    .run("INSERT OR REPLACE INTO settings (key, value) VALUES ('discogs_last_error', ?)", `${new Date().toISOString()} ${path} ${detail}`.slice(0, 500))
+    .catch(() => {})
+}
+
 /** A hung or unreachable Discogs must not block the queue, and surfaces as a 502 rather than a crash. */
-const fetchDiscogs = (url: URL | string, token?: string | null, init: RequestInit = {}) =>
-  fetch(url, {
+const fetchDiscogs = async (url: URL | string, token?: string | null, init: RequestInit = {}) => {
+  const res = await fetch(url, {
     ...init,
     headers: { ...headers(token), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
     signal: AbortSignal.timeout(TIMEOUT_MS),
-  }).catch(() => {
+  }).catch((e: unknown) => {
+    noteFailure(url, `unreachable: ${e instanceof Error ? e.message : String(e)}`)
     throw new DiscogsError('Could not reach Discogs', 502)
   })
+  if (!res.ok && res.status !== 404) noteFailure(url, `${res.status}: ${(await res.clone().text().catch(() => '')).slice(0, 300)}`)
+  return res
+}
 
 export interface RequestOptions {
   params?: Record<string, string>
