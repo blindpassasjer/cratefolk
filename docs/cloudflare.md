@@ -26,10 +26,12 @@ You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up) and th
 2. Leave the settings as they are: the root directory is the repository root, the build command is empty (`wrangler.jsonc`
    builds the web app itself) and the deploy command is `npx wrangler deploy`. The Worker name must be `cratefolk`, as in
    `wrangler.jsonc`.
-3. Save and deploy. The first deploy creates the D1 database `cratefolk` and binds it to the Worker.
+3. Save and deploy.
 
-   If the deploy says it can't create the database, create it yourself under **Storage & Databases → D1** with the name
-   `cratefolk`, add its id to `wrangler.jsonc` as `"database_id"` next to `"database_name"`, commit, and deploy again.
+   `wrangler.jsonc` names this installation's D1 database (`"database_id"`) and its address (`"routes"`, vinyl.manriquez.no).
+   In your own copy, remove both lines, or set them to yours: without a `database_id` the first deploy creates the database
+   itself, and without `routes` the Worker is served at its `*.workers.dev` address. A custom domain must be a zone on
+   Cloudflare in the same account; the deploy then adds its DNS record and certificate.
 
 From now on, every push to the connected branch deploys again.
 
