@@ -100,7 +100,11 @@ const fetchDiscogs = async (url: URL | string, token?: string | null, init: Requ
     noteFailure(url, `unreachable: ${e instanceof Error ? e.message : String(e)}`)
     throw new DiscogsError('Could not reach Discogs', 502)
   })
-  if (!res.ok && res.status !== 404) noteFailure(url, `${res.status}: ${(await res.clone().text().catch(() => '')).slice(0, 300)}`)
+  if (!res.ok && res.status !== 404) {
+    const h = (name: string) => res.headers.get(name) ?? '?'
+    const limit = `limit ${h('x-discogs-ratelimit')}, used ${h('x-discogs-ratelimit-used')}, left ${h('x-discogs-ratelimit-remaining')}, retry-after ${h('retry-after')}`
+    noteFailure(url, `${res.status} (${limit}, ${token || config.discogsToken ? 'with' : 'without'} token): ${(await res.clone().text().catch(() => '')).slice(0, 200)}`)
+  }
   return res
 }
 
