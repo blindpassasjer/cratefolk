@@ -252,4 +252,16 @@ export const migrations: string[] = [
   -- What a step-by-step Discogs sync has read so far (Cloudflare Workers runs a sync in many short requests).
   ALTER TABLE sync_jobs ADD COLUMN cache TEXT;
   `,
+  `
+  -- Cloudflare Workers: Discogs answers made by the user's browser for the server (see discogsRelay.ts), kept for a few minutes.
+  CREATE TABLE discogs_relay (
+    op         TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status     INTEGER NOT NULL,
+    body       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (op, key)
+  );
+  `,
 ]

@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { config, runtime } from './config.js'
 import { db } from './db.js'
+import { decrypt } from './secrets.js'
+import { offerToken, relayedFetch, relaying } from './discogsRelay.js'
 
-const BASE = 'https://api.discogs.com'
+/** DISCOGS_API_BASE is only for tests against a stand-in Discogs. */
+const base = () => process.env.DISCOGS_API_BASE || 'https://api.discogs.com'
 const USER_AGENT = 'Cratefolk/0.0.1 +https://github.com/blindpassasjer/cratefolk'
 
 export class DiscogsError extends Error {
@@ -106,8 +109,21 @@ async function coolDown(seconds: number): Promise<void> {
   await db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', COOLDOWN_KEY, String(Date.now() + seconds * 1000)).catch(() => {})
 }
 
+/** The person's own connected token, which their browser may send to Discogs. */
+async function ownToken(userId: number): Promise<string | null> {
+  const row = await db.get<{ token: string | null }>('SELECT discogs_token AS token FROM users WHERE id = ?', userId)
+  if (!row?.token) return null
+  try {
+    return decrypt(row.token)
+  } catch {
+    return null
+  }
+}
+
 /** A hung or unreachable Discogs must not block the queue, and surfaces as a 502 rather than a crash. */
 const fetchDiscogs = async (url: URL | string, token?: string | null, init: RequestInit = {}) => {
+  // On a Worker the person's browser asks Discogs (see discogsRelay.ts).
+  if (relaying()) return relayedFetch(init.method ?? 'GET', String(url), init.body as string | undefined, token, ownToken, OutOfRequests)
   if (await coolingDown()) return new Response(null, { status: 429 })
   const res = await fetch(url, {
     ...init,
@@ -139,13 +155,13 @@ export interface RequestOptions {
 
 /** Calls the Discogs API. Returns undefined for empty (204) responses. */
 export async function discogsRequest<T = unknown>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
-  const url = new URL(BASE + path)
+  const url = new URL(base() + path)
   for (const [k, v] of Object.entries(opts.params ?? {})) if (v) url.searchParams.set(k, v)
   const init: RequestInit = { method, ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}) }
 
   for (let attempt = 0; ; attempt++) {
     spend()
-    const res = await schedule(() => fetchDiscogs(url, opts.token, init), opts.priority ?? 1, gapFor(opts.token))
+    const res = relaying() ? await fetchDiscogs(url, opts.token, init) : await schedule(() => fetchDiscogs(url, opts.token, init), opts.priority ?? 1, gapFor(opts.token))
     if (res.status === 429 && attempt < MAX_RETRIES()) {
       const retryAfter = Number(res.headers.get('retry-after')) || 5
       await new Promise((r) => setTimeout(r, retryAfter * 1000))
@@ -153,6 +169,7 @@ export async function discogsRequest<T = unknown>(method: string, path: string, 
     }
     if (res.status === 400) throw new DiscogsError('Discogs rejected the request', 400)
     if (res.status === 404) throw new DiscogsError('Not found on Discogs', 404)
+    if (res.status === 401 && relaying()) throw new DiscogsError('Connect your Discogs account under Account to use Discogs here', 400)
     if (res.status === 401) throw new DiscogsError('Discogs rejected the token', 502)
     if (res.status === 429) throw new DiscogsError('Discogs is busy right now. Try again in a minute.', 503)
     if (!res.ok) throw new DiscogsError(`Discogs returned ${res.status}`, 502)
@@ -167,7 +184,8 @@ const getJson = <T>(path: string, params: Record<string, string> = {}, priority 
 /** Checks a user's personal access token and returns the Discogs username it belongs to. */
 export async function verifyToken(token: string): Promise<string> {
   for (let attempt = 0; ; attempt++) {
-    const res = await schedule(() => fetchDiscogs(`${BASE}/oauth/identity`, token), 1, gapFor(token))
+    offerToken(token)
+    const res = relaying() ? await fetchDiscogs(`${base()}/oauth/identity`, token) : await schedule(() => fetchDiscogs(`${base()}/oauth/identity`, token), 1, gapFor(token))
     if (res.status === 429 && attempt < MAX_RETRIES()) {
       await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 5) * 1000))
       continue
