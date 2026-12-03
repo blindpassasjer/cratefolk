@@ -30,6 +30,13 @@ export function CratesProvider({ children }: { children: ReactNode }) {
     refresh().catch(() => {})
   }, [refresh])
 
+  // A sync that brought records in (see discogsSync.tsx) shows them without a reload.
+  useEffect(() => {
+    const onSynced = () => void refresh().catch(() => {})
+    window.addEventListener('cratefolk:synced', onSynced)
+    return () => window.removeEventListener('cratefolk:synced', onSynced)
+  }, [refresh])
+
   const value = useMemo(
     () => ({ groups, totals, refresh, manage: () => setManaging(true), managing, closeManage: () => setManaging(false) }),
     [groups, totals, refresh, managing],

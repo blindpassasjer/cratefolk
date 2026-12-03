@@ -106,7 +106,9 @@ async function addToCollection(userId: number, acct: Account, copyId: number): P
     token: acct.token,
     priority: 0,
   })
-  await db.run('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ? WHERE id = ?', res.instance_id, folderId, copyId)
+  // A new instance has no grades or notes on Discogs. Saying so right away means that, if setting them is cut short (on a Worker the
+  // request goes through the browser), the copy counts as edited and the next push or sync sends them.
+  await db.run('UPDATE copies SET discogs_instance_id = ?, discogs_folder_id = ?, sync_media = NULL, sync_sleeve = NULL, sync_notes = NULL, synced_at = ? WHERE id = ?', res.instance_id, folderId, Date.now(), copyId)
   await setFields(userId, acct, { folderId, releaseId: copy.releaseId, instanceId: res.instance_id }, copy)
   await saveSnapshot(copyId, { media: copy.mediaCondition ?? null, sleeve: copy.sleeveCondition ?? null, notes: norm(copy.notes) })
 }
@@ -210,6 +212,130 @@ export async function pushCopyEdit(copyId: number, changed: CopyValues): Promise
   })
 }
 
+// ---- pushes from the browser (Cloudflare Workers) ----
+// A Worker can't reach Discogs itself, so the pushes above can't run in the background there. Instead the browser calls
+// pushPending after each change: it looks for whatever is here but not yet on Discogs and sends it, through the browser like any
+// other Discogs request. Everything it does is idempotent, so a call that is cut short is simply made again.
+
+export interface PushResult {
+  /** Out of requests for this call: the browser calls again (passing `skip` back) to carry on. */
+  more: boolean
+  pushed: number
+  /** Changes Discogs refused in this round, so the next call doesn't try them again. The next sync tries them again. */
+  skip: string[]
+}
+
+// As for a sync step: Cloudflare's free plan allows 50 outside requests per invocation.
+const PUSH_REQUESTS = 40
+
+interface EditedCopy {
+  id: number
+  releaseId: number
+  instanceId: number
+  folderId: number
+  media: string | null
+  sleeve: string | null
+  notes: string | null
+  syncMedia: string | null
+  syncSleeve: string | null
+  syncNotes: string | null
+}
+
+// SQLite's TRIM only trims spaces by default; norm() trims all whitespace, so the comparison must too.
+const SQL_NORM_NOTES = "NULLIF(TRIM(notes, ' ' || char(9, 10, 13)), '')"
+
+export async function pushPending(userId: number, skip: string[] = []): Promise<PushResult> {
+  const result: PushResult = { more: false, pushed: 0, skip: [...skip] }
+  // On Docker every change is pushed in the background as it is made.
+  if (!runtime.worker) return result
+  const acct = await accountFor(userId)
+  if (!acct?.push) return result
+  // A running sync sends everything itself; pushing alongside it could add a record twice.
+  const status = await syncStatus(userId)
+  if (status?.running) return result
+
+  const skipped = new Set(skip)
+  const attempt = async (key: string, job: () => Promise<unknown>) => {
+    if (skipped.has(key)) return
+    try {
+      await job()
+      result.pushed++
+    } catch (e) {
+      rethrowPause(e)
+      console.warn(`Discogs: could not push ${key} for user ${userId}: ${(e as Error).message}`)
+      skipped.add(key)
+      result.skip.push(key)
+    }
+  }
+
+  try {
+    await requestBudget.run({ left: PUSH_REQUESTS }, async () => {
+      // Grades and notes changed here since Discogs last saw them. A cleared grade can't be cleared on Discogs, so it is left alone.
+      const edited = await db.all(
+        `SELECT id, release_id AS releaseId, discogs_instance_id AS instanceId, discogs_folder_id AS folderId,
+                media_condition AS media, sleeve_condition AS sleeve, notes,
+                sync_media AS syncMedia, sync_sleeve AS syncSleeve, sync_notes AS syncNotes
+         FROM copies
+         WHERE user_id = ? AND discogs_instance_id IS NOT NULL AND discogs_instance_id != 0 AND discogs_folder_id IS NOT NULL AND synced_at IS NOT NULL
+           AND ((media_condition IS NOT NULL AND media_condition IS NOT sync_media)
+             OR (sleeve_condition IS NOT NULL AND sleeve_condition IS NOT sync_sleeve)
+             OR ${SQL_NORM_NOTES} IS NOT sync_notes)
+         ORDER BY id`,
+        userId,
+      ) as EditedCopy[]
+      for (const c of edited) {
+        await attempt(`e${c.id}`, async () => {
+          const changed: CopyValues = {}
+          if (c.media && c.media !== c.syncMedia) changed.mediaCondition = c.media
+          if (c.sleeve && c.sleeve !== c.syncSleeve) changed.sleeveCondition = c.sleeve
+          if (norm(c.notes) !== c.syncNotes) changed.notes = norm(c.notes)
+          await setFields(userId, acct, { folderId: c.folderId, releaseId: c.releaseId, instanceId: c.instanceId }, changed)
+          await saveSnapshot(c.id, { media: changed.mediaCondition, sleeve: changed.sleeveCondition, notes: changed.notes })
+        })
+      }
+
+      // New copies. Only once a sync has gone through: until then a copy here may already be on Discogs, and the sync matches it
+      // to that one instead of adding it twice.
+      if (status?.finishedAt && !status.error) {
+        const copies = await db.all('SELECT id FROM copies WHERE user_id = ? AND discogs_instance_id IS NULL AND release_id > 0 ORDER BY id', userId) as Array<{ id: number }>
+        for (const c of copies) await attempt(`c${c.id}`, () => addToCollection(userId, acct, c.id))
+      }
+
+      // New wishlist items (adding a want that is already there changes nothing).
+      const wishes = await db.all('SELECT release_id AS releaseId, notes FROM wishlist WHERE user_id = ? AND discogs_synced = 0 AND release_id > 0 ORDER BY release_id', userId) as Array<{ releaseId: number; notes: string | null }>
+      for (const w of wishes) await attempt(`w${w.releaseId}`, () => addWant(userId, acct, w.releaseId, w.notes))
+
+      // Removals. A wishlisted record that was acquired always leaves the wantlist; anything else removed here only with deletions on.
+      const removals = await db.all(
+        `SELECT r.id, r.kind, r.release_id AS releaseId, r.instance_id AS instanceId, r.folder_id AS folderId,
+                EXISTS (SELECT 1 FROM copies c WHERE c.user_id = r.user_id AND c.release_id = r.release_id) AS owned,
+                EXISTS (SELECT 1 FROM wishlist w WHERE w.user_id = r.user_id AND w.release_id = r.release_id) AS wished
+         FROM discogs_removals r WHERE r.user_id = ? ORDER BY r.id`,
+        userId,
+      ) as Array<{ id: number; kind: 'copy' | 'want'; releaseId: number; instanceId: number | null; folderId: number | null; owned: number; wished: number }>
+      for (const r of removals) {
+        if (r.kind === 'want' && (r.wished || !(acct.deletes || r.owned))) continue
+        if (r.kind === 'copy' && (!acct.deletes || !r.instanceId)) continue
+        await attempt(`r${r.id}`, async () => {
+          const path = r.kind === 'want'
+            ? `/users/${acct.username}/wants/${r.releaseId}`
+            : `/users/${acct.username}/collection/folders/${r.folderId ?? 1}/releases/${r.releaseId}/instances/${r.instanceId}`
+          try {
+            await discogsRequest('DELETE', path, { token: acct.token, priority: 0 })
+          } catch (e) {
+            if ((e as DiscogsError).status !== 404) throw e // already gone there is fine
+          }
+          await db.run('DELETE FROM discogs_removals WHERE id = ?', r.id)
+        })
+      }
+    })
+  } catch (e) {
+    if (!(e instanceof OutOfRequests)) throw e
+    result.more = true
+  }
+  return result
+}
+
 // ---- full sync ----
 
 export interface SyncStatus {
@@ -227,6 +353,7 @@ export interface SyncStatus {
   /** Records Discogs no longer has (or that failed to load). */
   skipped: number
   error?: string
+  startedAt?: number
   finishedAt?: number
   /** Cloudflare Workers: the sync paused to stay within the request limits; the browser asks for the next step. */
   more?: boolean
@@ -264,7 +391,7 @@ export const setSyncDispatcher = (fn: SyncDispatcher) => {
   dispatch = fn
 }
 
-const NEW_STATUS = (): SyncStatus => ({ running: true, phase: 'Starting', done: 0, total: 0, imported: 0, linked: 0, pushed: 0, updated: 0, removed: 0, skipped: 0 })
+const NEW_STATUS = (): SyncStatus => ({ running: true, startedAt: Date.now(), phase: 'Starting', done: 0, total: 0, imported: 0, linked: 0, pushed: 0, updated: 0, removed: 0, skipped: 0 })
 
 export async function startSync(userId: number): Promise<boolean> {
   const acct = await accountFor(userId)

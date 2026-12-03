@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, CURRENCIES, IS_DEMO } from "../api";
 import { useAuth } from "../auth";
+import { useDiscogsSync, type SyncStatus } from "../discogsSync";
 import { useDialog, useToast } from "../notify";
 import { SHOPS, parseShops } from "../Market";
 import AdminUsers from "./AdminUsers";
@@ -31,69 +32,21 @@ function Card({
   );
 }
 
-interface SyncStatus {
-  running: boolean;
-  phase: string;
-  done: number;
-  total: number;
-  imported: number;
-  linked: number;
-  pushed: number;
-  updated: number;
-  removed: number;
-  skipped: number;
-  error?: string;
-  /** On Cloudflare a sync runs in steps that this page asks for, one after another, while it is open. */
-  more?: boolean;
-}
-
 /** Shown once Discogs is connected: sync now, and whether changes made here are sent to Discogs. */
 function DiscogsSync() {
   const toast = useToast();
   const { confirm } = useDialog();
+  const { sync, startSync, reload } = useDiscogsSync();
   const [push, setPush] = useState(true);
   const [deletes, setDeletes] = useState(false);
-  const [sync, setSync] = useState<SyncStatus | null>(null);
-
-  const load = useCallback(async () => {
-    const r = await api<{ push: boolean; syncDeletes: boolean; sync: SyncStatus | null }>("/auth/discogs");
-    setPush(r.push);
-    setDeletes(r.syncDeletes);
-    setSync(r.sync);
-    return r.sync;
-  }, []);
 
   useEffect(() => {
-    void load().catch(() => {});
-  }, [load]);
-
-  // Poll while a sync runs.
-  useEffect(() => {
-    if (!sync?.running) return;
-    const t = setInterval(() => void load().catch(() => {}), 2000);
-    return () => clearInterval(t);
-  }, [sync?.running, load]);
-
-  // On Cloudflare, ask for the next step of the sync until it is done (each step does a few dozen Discogs requests).
-  const stepping = useRef(false);
-  const stepsWanted = !!sync?.running && !!sync.more;
-  useEffect(() => {
-    if (!stepsWanted || stepping.current) return;
-    stepping.current = true;
-    void (async () => {
-      try {
-        for (;;) {
-          const { sync: next } = await api<{ sync: SyncStatus | null }>("/auth/discogs/sync/step", { method: "POST" });
-          setSync(next);
-          if (!next?.running || !next.more) break;
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "The sync stopped");
-      } finally {
-        stepping.current = false;
-      }
-    })();
-  }, [stepsWanted, toast]);
+    void reload().then((r) => {
+      if (!r) return;
+      setPush(r.push);
+      setDeletes(r.syncDeletes);
+    });
+  }, [reload]);
 
   async function start() {
     const ok = await confirm({
@@ -110,8 +63,7 @@ function DiscogsSync() {
     });
     if (!ok) return;
     try {
-      const r = await api<{ sync: SyncStatus | null }>("/auth/discogs/sync", { method: "POST" });
-      setSync(r.sync);
+      await startSync();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not start the sync");
     }
@@ -121,6 +73,7 @@ function DiscogsSync() {
     setPush(on);
     try {
       await api("/auth/discogs", { method: "PATCH", json: { push: on } });
+      await reload();
     } catch (err) {
       setPush(!on);
       toast.error(err instanceof Error ? err.message : "Could not save this setting");
@@ -131,6 +84,7 @@ function DiscogsSync() {
     setDeletes(on);
     try {
       await api("/auth/discogs", { method: "PATCH", json: { syncDeletes: on } });
+      await reload();
     } catch (err) {
       setDeletes(!on);
       toast.error(err instanceof Error ? err.message : "Could not save this setting");
@@ -176,7 +130,7 @@ function DiscogsSync() {
         <span>
           Also sync deletions
           <span className="block text-xs text-ink-500">
-            A record you remove here is removed from Discogs at the next sync, and one you remove on Discogs is removed here. Off by default. Either way, a record you delete won't come back at the next sync.
+            A record you remove here is removed from Discogs too, and one you remove on Discogs is removed here at the next sync. Off by default. Either way, a record you delete won't come back at the next sync.
           </span>
         </span>
       </label>
@@ -194,14 +148,17 @@ function DiscogsSync() {
           <p className="text-xs text-ink-300">
             {sync.phase}
             {sync.total > 0 && ` (${sync.done} of ${sync.total})`}
-            {sync.more && ". Keep this page open until the sync is done."}
+            {sync.more && ". Keep Cratefolk open until the sync is done."}
           </p>
         )}
         {sync && !sync.running && (
           <p className={`text-xs ${sync.error ? "text-danger" : "text-ink-300"}`}>
-            {sync.error ? `Sync stopped: ${sync.error}` : `Last sync: ${summary(sync)}.`}
+            {sync.error ? `Sync stopped: ${sync.error}` : `Last sync${sync.finishedAt ? `, ${new Date(sync.finishedAt).toLocaleString()}` : ""}: ${summary(sync)}.`}
           </p>
         )}
+        <p className="text-xs text-ink-500">
+          Once you have synced, Cratefolk syncs again by itself when you open it and the last sync is more than 6 hours old.
+        </p>
       </div>
     </div>
   );

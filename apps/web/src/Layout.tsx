@@ -1,16 +1,38 @@
-import { LogOut, Menu, UserRound } from 'lucide-react'
+import { LogOut, Menu, RefreshCw, UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { IS_DEMO } from './api'
 import { useAuth } from './auth'
 import CoffeeMenu from './CoffeeMenu'
+import { DiscogsSyncProvider, useDiscogsSync } from './discogsSync'
 import { CratesProvider } from './crates'
 import { resetDemo } from './demo/mockApi'
 import { Logo } from './Logo'
 import Sidebar, { CrateManager } from './Sidebar'
 import { ThemeToggle } from './theme'
 
+/** A quiet sign in the header while Cratefolk is syncing with Discogs or sending it changes. */
+function DiscogsActivity() {
+  const { sync, pushing } = useDiscogsSync()
+  if (!sync?.running && !pushing) return null
+  const label = sync?.running ? 'Syncing with Discogs' : 'Sending changes to Discogs'
+  return (
+    <Link to="/account" title={label} aria-label={label} className="flex items-center gap-2 rounded-md px-2 py-2 text-xs text-ink-500 hover:text-ink-300">
+      <RefreshCw className="size-4 animate-spin" />
+      {sync?.running && <span className="hidden sm:inline">Syncing…</span>}
+    </Link>
+  )
+}
+
 export default function Layout() {
+  return (
+    <DiscogsSyncProvider>
+      <Shell />
+    </DiscogsSyncProvider>
+  )
+}
+
+function Shell() {
   const [open, setOpen] = useState(false)
   const { pathname } = useLocation()
   const { user, logout } = useAuth()
@@ -31,6 +53,7 @@ export default function Layout() {
               <Logo />
             </Link>
             <div className="ml-auto flex items-center gap-1">
+              <DiscogsActivity />
               <Link
                 to="/account"
                 title="Account settings"
