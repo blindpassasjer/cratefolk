@@ -2,7 +2,7 @@ import { Search, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 /** Filter box. Press "/" anywhere to focus it, Esc to clear. */
-export default function SearchBar({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+export default function SearchBar({ value, onChange, placeholder, hint }: { value: string; onChange: (v: string) => void; placeholder: string; hint?: string }) {
   const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -17,7 +17,7 @@ export default function SearchBar({ value, onChange, placeholder }: { value: str
   }, [])
 
   return (
-    <div className="relative w-full max-w-md">
+    <div className="relative w-full">
       <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-500" />
       <input
         ref={input}
@@ -31,7 +31,8 @@ export default function SearchBar({ value, onChange, placeholder }: { value: str
           }
         }}
         placeholder={placeholder}
-        aria-label={placeholder}
+        aria-label={hint ?? placeholder}
+        title={hint}
         className="w-full rounded-md border border-ink-700 bg-ink-900 py-2 pl-9 pr-8 text-sm outline-none placeholder:text-ink-500 focus:border-wax [&::-webkit-search-cancel-button]:hidden"
       />
       {value && (

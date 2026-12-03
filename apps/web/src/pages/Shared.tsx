@@ -111,8 +111,7 @@ export default function Shared() {
             </div>
             {data.items.length > 8 && (
               <div className="space-y-3">
-                <SearchBar value={query} onChange={(q) => setParam('q', q)} placeholder="Search artist, title, label, track or catalog no.  ( / )" />
-                <FilterBar sort={sort} onSort={(s) => setParam('sort', s === 'artist' ? '' : s)} filters={filters} onFilter={setParam} options={filterOptions(data.items)} sorts={sorts}>
+                <FilterBar sort={sort} onSort={(s) => setParam('sort', s === 'artist' ? '' : s)} filters={filters} onFilter={setParam} options={filterOptions(data.items)} sorts={sorts} search={<SearchBar value={query} onChange={(q) => setParam('q', q)} placeholder="Filter records  ( / )" hint="Filter by artist, title, label, track or catalog no." />}>
 <CoverSizeSlider size={cover.size} onChange={cover.resize} />
 </FilterBar>
               </div>
