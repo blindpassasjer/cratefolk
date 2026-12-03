@@ -138,6 +138,8 @@ export default function Shared() {
                     releaseId={i.releaseId}
                     hasCover={!!i.hasCover}
                     coverUrl={i.coverUrl}
+                    artist={i.artist}
+                    title={i.title}
                     src={`/api/shared/${token}/cover/${i.releaseId}`}
                     className="rounded-md shadow-sm shadow-black/40 ring-1 ring-ink-800 transition group-hover:-translate-y-0.5 group-hover:ring-wax/60"
                   />

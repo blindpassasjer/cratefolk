@@ -8,27 +8,39 @@ import { api } from './api'
 const MB = 'https://musicbrainz.org/ws/2'
 const CAA = 'https://coverartarchive.org'
 const GAP_MS = 1100
-const MISS_KEY = 'cratefolk.coverMiss.'
+// v2: lookups before it gave up on the first busy answer from MusicBrainz, and remembered that as "no cover".
+const MISS_KEY = 'cratefolk.coverMiss2.'
+const TRIES = 4
 const RETRY_AFTER_MS = 7 * 24 * 60 * 60 * 1000
 
 export interface CoverHints {
   masterId?: number | null
   barcode?: string | null
+  artist?: string | null
+  title?: string | null
 }
 
 let last = 0
 let queue: Promise<unknown> = Promise.resolve()
 
-/** Fetches JSON from MusicBrainz, one request at a time and at most one a second, as its rules ask. Null when nothing was found. */
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Fetches JSON from MusicBrainz, one request at a time and at most one a second, as its rules ask. Null when nothing was found.
+ * MusicBrainz often answers 503 when it is busy or the address has asked too often; that is retried after a growing pause.
+ */
 function mb<T>(path: string): Promise<T | null> {
   const job = queue.then(async () => {
-    const wait = last + GAP_MS - Date.now()
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
-    last = Date.now()
-    const res = await fetch(`${MB}${path}${path.includes('?') ? '&' : '?'}fmt=json`, { headers: { Accept: 'application/json' } })
-    if (res.status === 404) return null
-    if (!res.ok) throw new Error(`MusicBrainz answered ${res.status}`)
-    return (await res.json()) as T
+    for (let attempt = 1; ; attempt++) {
+      const wait = last + GAP_MS - Date.now()
+      if (wait > 0) await pause(wait)
+      last = Date.now()
+      const res = await fetch(`${MB}${path}${path.includes('?') ? '&' : '?'}fmt=json`, { headers: { Accept: 'application/json' } })
+      if (res.status === 404) return null
+      if (res.ok) return (await res.json()) as T
+      if ((res.status !== 503 && res.status !== 429) || attempt >= TRIES) throw new Error(`MusicBrainz answered ${res.status}`)
+      last = Date.now() + 2000 * 2 ** (attempt - 1) // 2s, 4s, 8s, and later requests wait too
+    }
   })
   queue = job.catch(() => undefined)
   return job
@@ -45,6 +57,9 @@ const loads = (url: string) =>
   })
 
 const front = (kind: 'release' | 'release-group', mbid: string) => `${CAA}/${kind}/${mbid}/front-500`
+
+/** A Discogs name without its "(2)" disambiguation number or trailing "*", quoted for a MusicBrainz search. */
+const term = (v: string) => `"${v.replace(/\s*\(\d+\)$/, '').replace(/\*$/, '').replace(/["\\]/g, ' ').trim()}"`
 
 type UrlLookup = { relations?: Array<{ release?: { id: string }; 'release_group'?: { id: string } }> }
 
@@ -68,6 +83,14 @@ async function find(releaseId: number, hints: CoverHints): Promise<string | null
     group = byMaster?.relations?.find((r) => r.release_group)?.release_group?.id
   }
   if (group && (await loads(front('release-group', group)))) return front('release-group', group)
+
+  // 4. The album found by artist and title, for records MusicBrainz hasn't linked to Discogs.
+  if (hints.artist && hints.title) {
+    const q = encodeURIComponent(`releasegroup:${term(hints.title)} AND artist:${term(hints.artist)}`)
+    const found = await mb<{ 'release-groups'?: Array<{ id: string; score?: number }> }>(`/release-group?query=${q}&limit=3`)
+    for (const g of (found?.['release-groups'] ?? []).filter((g) => (g.score ?? 0) >= 90 && g.id !== group))
+      if (await loads(front('release-group', g.id))) return front('release-group', g.id)
+  }
   return null
 }
 
@@ -100,7 +123,10 @@ export function lookUpCover(releaseId: number, hints: CoverHints, save: boolean)
         else if (save) await api(`/releases/${releaseId}/cover-url`, { method: 'PUT', json: { url } }).catch(() => undefined)
         return url
       })
-      .catch(() => null) // MusicBrainz busy or unreachable: tried again on the next visit
+      .catch(() => {
+        lookups.delete(releaseId) // MusicBrainz busy or unreachable: tried again when the cover is next shown
+        return null
+      })
     lookups.set(releaseId, job)
   }
   return job
