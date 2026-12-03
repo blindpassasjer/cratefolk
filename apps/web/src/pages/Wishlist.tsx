@@ -85,11 +85,7 @@ export default function Wishlist() {
       </div>
 
       {items && items.length > 0 && (
-        <SearchBar value={query} onChange={setQuery} placeholder="Search artist, title, label, track, catalog no. or barcode  ( / )" />
-      )}
-
-      {items && items.length > 0 && (
-        <FilterBar sort={sort} onSort={(s) => setParam('sort', s === 'added' ? '' : s)} filters={filters} onFilter={setParam} options={options} sorts={sorts}>
+        <FilterBar sort={sort} onSort={(s) => setParam('sort', s === 'added' ? '' : s)} filters={filters} onFilter={setParam} options={options} sorts={sorts} search={<SearchBar value={query} onChange={setQuery} placeholder="Filter records  ( / )" hint="Filter by artist, title, label, track, catalog no. or barcode" />}>
           <CoverSizeSlider size={cover.size} onChange={cover.resize} />
         </FilterBar>
       )}

@@ -8,7 +8,7 @@ const select = 'rounded-md border border-ink-700 bg-ink-900 py-2 pl-3 pr-2 text-
 
 /** Sort + filter dropdowns. Filters only list values that exist in the current records. */
 export default function FilterBar({
-  sort, onSort, filters, onFilter, options, sorts = SORTS, children,
+  sort, onSort, filters, onFilter, options, sorts = SORTS, search, children,
 }: {
   sort: SortKey
   onSort: (s: SortKey) => void
@@ -16,6 +16,8 @@ export default function FilterBar({
   onFilter: (name: keyof Filters, value: string) => void
   options: Options
   sorts?: typeof SORTS
+  /** Search box for the loaded records, shown first in the row. */
+  search?: ReactNode
   /** Extra controls shown next to the sort dropdown. */
   children?: ReactNode
 }) {
@@ -30,6 +32,7 @@ export default function FilterBar({
 
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {search && <div className="w-full sm:w-auto sm:min-w-48 sm:max-w-xs sm:flex-1">{search}</div>}
       {dropdown('format', 'Format', options.formats)}
       {dropdown('decade', 'Decade', options.decades, (d) => `${d}s`)}
       {dropdown('country', 'Country', options.countries)}
