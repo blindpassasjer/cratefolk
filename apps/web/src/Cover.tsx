@@ -11,7 +11,7 @@ import { manualCover } from './demo/mockApi'
  * loaded, and the release has no cover link, a cover is looked up on the Cover Art Archive (coverLookup.ts); failing that, the
  * generated disc is shown. `src` is set on pages of other people's records, where a cover that is found is shown but not saved.
  */
-export default function Cover({ releaseId, hasCover, coverUrl, className = '', src, badge, masterId, barcode }: { releaseId: number; hasCover: boolean; coverUrl?: string | null; className?: string; src?: string; badge?: ReactNode } & CoverHints) {
+export default function Cover({ releaseId, hasCover, coverUrl, className = '', src, badge, masterId, barcode, artist, title }: { releaseId: number; hasCover: boolean; coverUrl?: string | null; className?: string; src?: string; badge?: ReactNode } & CoverHints) {
   const [found, setFound] = useState<string | null>(null)
   const url = IS_DEMO ? (manualCover(releaseId) ?? realCover(releaseId) ?? demoCover(releaseId)) : (coverUrl ?? found ?? src ?? `/api/releases/${releaseId}/cover`)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
@@ -20,11 +20,11 @@ export default function Cover({ releaseId, hasCover, coverUrl, className = '', s
   useEffect(() => {
     if (!lookUp) return
     let live = true
-    void lookUpCover(releaseId, { masterId, barcode }, !src).then((u) => live && u && setFound(u))
+    void lookUpCover(releaseId, { masterId, barcode, artist, title }, !src).then((u) => live && u && setFound(u))
     return () => {
       live = false
     }
-  }, [lookUp, releaseId, masterId, barcode, src])
+  }, [lookUp, releaseId, masterId, barcode, artist, title, src])
   return (
     <div className={`relative aspect-square overflow-hidden bg-ink-800 ${className}`}>
       {(hasCover || found) && failedUrl !== url ? (

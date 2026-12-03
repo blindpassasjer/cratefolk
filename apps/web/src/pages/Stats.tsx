@@ -116,7 +116,7 @@ export default function Stats() {
           <div className="grid grid-cols-3 gap-3">
             {data.recent.map((r, i) => (
               <Link key={`${r.releaseId}-${i}`} to={`/release/${r.releaseId}`} className="group block min-w-0">
-                <Cover releaseId={r.releaseId} hasCover={!!r.hasCover} coverUrl={r.coverUrl} className="rounded-md ring-1 ring-ink-800 transition group-hover:ring-wax/60" />
+                <Cover releaseId={r.releaseId} hasCover={!!r.hasCover} coverUrl={r.coverUrl} artist={r.artist} title={r.title} className="rounded-md ring-1 ring-ink-800 transition group-hover:ring-wax/60" />
                 <div className="mt-1.5 truncate text-xs font-medium">{r.title}</div>
                 <div className="truncate text-xs text-ink-500">{r.artist}</div>
               </Link>

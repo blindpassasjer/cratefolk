@@ -12,6 +12,7 @@
 - On Cloudflare, a Discogs sync runs in steps while Cratefolk is open in your browser (any page, not only Account).
 - **Discogs syncs by itself.** Once you have synced once, Cratefolk syncs again when you open it and the last sync is more than 6 hours old. A small spinner in the header shows when it is syncing or sending changes, and the collection and wishlist update when the sync brings records in.
 - **On Cloudflare, changes reach Discogs right away.** New records, grades, notes, wishlist items (and, with "Also sync deletions", removals) are sent from your browser a moment after you make them, instead of at the next sync. Discogs' limit of 60 requests a minute is kept.
+- **Covers for accounts without a Discogs token.** When a record has no cover link, Cratefolk looks it up on MusicBrainz and the Cover Art Archive. It now waits and retries when MusicBrainz is busy instead of giving up, uses the Discogs master on every page (not only on a record's own page), and as a last resort finds the album by artist and title.
 - The admin signs in with `ADMIN_PASSWORD` exactly as it is set, without it being stored again at every start.
 - Cratefolk now needs Node 24 (the Docker image and the Cloudflare build use it). Dependencies are updated so `npm audit` reports no known vulnerabilities: React Router 7, Zod 4, newer Hono, Vite and better-sqlite3.
 

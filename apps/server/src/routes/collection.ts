@@ -25,7 +25,7 @@ const COPY_SELECT = `
          c.user_id AS ownerId, c.co_owner_id AS coOwnerId,
          (SELECT name FROM users WHERE id = c.user_id) AS ownerName,
          (SELECT name FROM users WHERE id = c.co_owner_id) AS coOwnerName,
-         r.title, r.artist, r.year, r.country, r.label, r.catno, r.format, r.barcode, r.has_cover AS hasCover, r.cover_url AS coverUrl, ${TRACKS_SQL},
+         r.title, r.artist, r.year, r.country, r.label, r.catno, r.format, r.barcode, r.master_id AS masterId, r.has_cover AS hasCover, r.cover_url AS coverUrl, ${TRACKS_SQL},
          (SELECT group_concat(collection_id) FROM collection_copies WHERE copy_id = c.id) AS collectionIds
   FROM copies c JOIN releases r ON r.id = c.release_id`
 
