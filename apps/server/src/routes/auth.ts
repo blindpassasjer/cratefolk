@@ -15,7 +15,7 @@ import {
 import { config, runtime } from '../config.js'
 import { db, stmt } from '../db.js'
 import { CURRENCIES, DiscogsError, verifyToken } from '../discogs.js'
-import { accountFor, forgetLinksStmts, startSync, syncStatus, syncStep } from '../discogsSync.js'
+import { accountFor, forgetLinksStmts, pushPending, startSync, syncStatus, syncStep } from '../discogsSync.js'
 import { encrypt } from '../secrets.js'
 
 export const authRoutes = new Hono<AppEnv>()
@@ -179,7 +179,8 @@ authRoutes.put('/discogs', requireUser, async (c) => {
 
 authRoutes.get('/discogs', requireUser, async (c) => {
   const acct = await accountFor(c.get('user').id)
-  return c.json({ connected: !!acct, push: acct?.push ?? true, syncDeletes: acct?.deletes ?? false, sync: await syncStatus(c.get('user').id) })
+  // pushFromBrowser: on a Worker, changes reach Discogs only when the browser asks for them to be sent (POST /discogs/push).
+  return c.json({ connected: !!acct, push: acct?.push ?? true, syncDeletes: acct?.deletes ?? false, pushFromBrowser: runtime.worker, sync: await syncStatus(c.get('user').id) })
 })
 
 authRoutes.patch('/discogs', requireUser, async (c) => {
@@ -201,6 +202,14 @@ authRoutes.post('/discogs/sync', requireUser, async (c) => {
 
 // Cloudflare Workers: runs the next step of a sync (see syncStep). The browser calls this while the sync reports `more`.
 authRoutes.post('/discogs/sync/step', requireUser, async (c) => c.json({ sync: await syncStep(c.get('user').id) }))
+
+// Cloudflare Workers: sends changes made here that Discogs doesn't have yet (see pushPending). The browser calls this after each
+// change, and again with the returned `skip` while the answer says `more`. On Docker it does nothing: changes are pushed as they are made.
+authRoutes.post('/discogs/push', requireUser, async (c) => {
+  const parsed = z.object({ skip: z.array(z.string().max(20)).max(1000).optional() }).safeParse(await c.req.json().catch(() => ({})))
+  if (!parsed.success) return c.json({ error: 'Invalid request' }, 400)
+  return c.json(await pushPending(c.get('user').id, parsed.data.skip))
+})
 
 authRoutes.delete('/discogs', requireUser, async (c) => {
   const userId = c.get('user').id

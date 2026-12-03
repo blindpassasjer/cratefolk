@@ -54,6 +54,13 @@ export default function Collection() {
     void load()
   }, [load])
 
+  // A sync that brought records in (see discogsSync.tsx) shows them without a reload.
+  useEffect(() => {
+    const onSynced = () => void load()
+    window.addEventListener('cratefolk:synced', onSynced)
+    return () => window.removeEventListener('cratefolk:synced', onSynced)
+  }, [load])
+
   const setParam = (name: string, value: string) =>
     setParams((prev) => {
       const next = new URLSearchParams(prev)

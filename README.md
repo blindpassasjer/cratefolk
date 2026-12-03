@@ -78,7 +78,8 @@ without installing anything.
   token; Cratefolk never asks for your password). "Sync now" merges your collection and wantlist both
   ways: records missing on either side are added, and for copies on both, grades and notes follow
   whichever side changed since the last sync (Cratefolk wins if both did). New records, wishlist items,
-  grades and notes are also sent to Discogs as you make them, which you can switch off. Deletions only
+  grades and notes are also sent to Discogs as you make them, which you can switch off. After the first
+  sync, Cratefolk syncs again by itself when you open it and the last sync is over 6 hours old. Deletions only
   sync if you turn on "Also sync deletions"; otherwise nothing is ever deleted on either side, and a
   record you delete here simply won't come back at the next sync
 - 📊 **Excel export** — download your collection, a crate, the for-sale list or the wishlist as `.xlsx`

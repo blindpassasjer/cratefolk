@@ -10,8 +10,8 @@ and the same API, and it fits in Cloudflare's **free plan**: no credit card, not
 | Web app | served by the server | Workers static assets |
 | Discogs covers | linked from Discogs | linked from Discogs |
 | Photos of records added by hand | in the database | in the database |
-| Requests to Discogs | made by the server | made by your browser, from your own internet address (Discogs limits requests per address, and Cloudflare's are shared with many other sites). Changes you make are sent to Discogs at the next **Sync now** |
-| Discogs sync | runs in the background | runs in steps while the Account page is open (see [Limits](#free-plan-limits)) |
+| Requests to Discogs | made by the server | made by your browser, from your own internet address (Discogs limits requests per address, and Cloudflare's are shared with many other sites). Changes you make are sent to Discogs right away, from your browser |
+| Discogs sync | runs in the background | runs in steps while Cratefolk is open in your browser (see [Limits](#free-plan-limits)); after the first sync, it starts by itself when you open Cratefolk and the last sync is over 6 hours old |
 | Cleanup of old sessions | a timer | a cron trigger every 6 hours |
 | Discogs cover links of imported records | looked up in the background | a cron trigger every minute, 15 at a time, until all are found |
 | Key that encrypts users' Discogs tokens | `data/secret.key` | the `SECRET_KEY` secret, or a key the Worker makes and keeps in D1 |
@@ -79,7 +79,7 @@ Cloudflare's free plan resets daily. For one person or a small group of friends 
 |---|---|
 | 100,000 requests a day | Each page load is a handful of API requests. The web app's files and the covers (loaded from Discogs) don't count |
 | 10 ms of CPU per request | Normal requests use far less. Signing in with a password (not the admin's) briefly uses more; Cloudflare allows that now and then |
-| 50 outside requests per request | Why a Discogs sync runs in steps of about 40 Discogs requests. The Account page asks for the next step until the sync is done, so **keep it open while syncing**. If you close it, the sync is shown as interrupted after a couple of minutes; press **Sync now** again and it carries on where it was |
+| 50 outside requests per request | Why a Discogs sync runs in steps of about 40 Discogs requests. Your browser asks for the next step until the sync is done, so **keep Cratefolk open while syncing** (any page). If you close it, the sync is shown as interrupted after a couple of minutes; press **Sync now** again and it carries on where it was |
 | D1: 5 million rows read and 100,000 written a day, 500 MB per database | A collection of thousands of records is a few megabytes |
 
 The Excel export is built in your browser, which keeps it well within these limits.

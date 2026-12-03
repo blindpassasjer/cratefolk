@@ -13,6 +13,9 @@ export class ApiError extends Error {
 /** Rounds of "ask Discogs from the browser" one API call may take (a sync step can need dozens). */
 const MAX_RELAY_ROUNDS = 400
 
+/** Paths whose changes reach Discogs: copies, the wishlist, and hand-added records linked to a Discogs release. */
+const CHANGES_DISCOGS = /^\/(collection|wishlist|releases)(\/|\?|$)/
+
 async function realApi<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init ?? {}
   // One id per action, so the server matches the Discogs answers this browser fetches to this call (see discogsRelay.ts).
@@ -38,6 +41,8 @@ async function realApi<T>(path: string, init?: RequestInit & { json?: unknown })
     // Session expired or account disabled mid-use: let the auth provider send the user back to the login page.
     if (res.status === 401 && !path.startsWith('/auth/login')) window.dispatchEvent(new Event('cratefolk:unauthorized'))
     if (!res.ok) throw new ApiError((data as { error?: string }).error ?? res.statusText, res.status)
+    // A change to records Discogs knows about: discogsSync.tsx sends it on to Discogs.
+    if (CHANGES_DISCOGS.test(path) && (rest.method ?? 'GET').toUpperCase() !== 'GET') window.dispatchEvent(new Event('cratefolk:changed'))
     return data as T
   }
 }

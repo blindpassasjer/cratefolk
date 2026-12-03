@@ -53,6 +53,13 @@ export default function Wishlist() {
     void load()
   }, [load])
 
+  // A sync that brought records in (see discogsSync.tsx) shows them without a reload.
+  useEffect(() => {
+    const onSynced = () => void load()
+    window.addEventListener('cratefolk:synced', onSynced)
+    return () => window.removeEventListener('cratefolk:synced', onSynced)
+  }, [load])
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
